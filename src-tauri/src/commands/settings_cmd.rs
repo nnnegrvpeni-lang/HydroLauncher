@@ -164,32 +164,64 @@ pub async fn quit_app(
     Ok(())
 }
 
-/// Открывает внешнюю ссылку в системном браузере. Разрешены только https-URL.
+/// Открывает внешнюю ссылку в системном браузере. Разрешены только безопасные https-URL.
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), AppError> {
-    let target = url.trim();
-    if !target.starts_with("https://") || target.len() > 2048 {
-        return Err(AppError::Validation("Разрешены только https-ссылки".into()));
-    }
+    let target = validate_https_url(&url)?;
 
     #[cfg(target_os = "windows")]
-    std::process::Command::new("rundll32")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(target)
+    std::process::Command::new("explorer")
+        .arg(&target)
         .spawn()
         .map_err(|e| AppError::Process(format!("Не удалось открыть ссылку: {e}")))?;
 
     #[cfg(target_os = "macos")]
     std::process::Command::new("open")
-        .arg(target)
+        .arg(&target)
         .spawn()
         .map_err(|e| AppError::Process(format!("Не удалось открыть ссылку: {e}")))?;
 
     #[cfg(target_os = "linux")]
     std::process::Command::new("xdg-open")
-        .arg(target)
+        .arg(&target)
         .spawn()
         .map_err(|e| AppError::Process(format!("Не удалось открыть ссылку: {e}")))?;
 
     Ok(())
+}
+
+fn validate_https_url(raw: &str) -> Result<String, AppError> {
+    let target = raw.trim();
+    if target.is_empty()
+        || target.len() > 2048
+        || target
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+    {
+        return Err(AppError::Validation("Некорректная внешняя ссылка".into()));
+    }
+    let parsed = reqwest::Url::parse(target)
+        .map_err(|_| AppError::Validation("Разрешены только корректные https-ссылки".into()))?;
+    if parsed.scheme() != "https" || !parsed.has_host() || !parsed.username().is_empty() {
+        return Err(AppError::Validation("Разрешены только https-ссылки".into()));
+    }
+    Ok(parsed.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_https_url;
+
+    #[test]
+    fn validates_external_https_urls() {
+        assert_eq!(
+            validate_https_url("https://github.com/nnnegrvpeni-lang/HydroLauncher/releases")
+                .unwrap(),
+            "https://github.com/nnnegrvpeni-lang/HydroLauncher/releases"
+        );
+        assert!(validate_https_url("http://example.com").is_err());
+        assert!(validate_https_url("javascript:alert(1)").is_err());
+        assert!(validate_https_url("https://example.com/?q=\"calc\"").is_err());
+        assert!(validate_https_url("https://user:pass@example.com").is_err());
+    }
 }

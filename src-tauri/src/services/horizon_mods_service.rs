@@ -211,7 +211,11 @@ pub async fn search_mods(
             icon: p.icon,
             downloads: p.downloads,
             categories: p.categories,
-            latest_version: p.versions.first().map(|v| v.version.clone()),
+            latest_version: p
+                .versions
+                .iter()
+                .find(|v| v.file.is_some())
+                .map(|v| v.version.clone()),
         })
         .collect();
 
@@ -238,7 +242,9 @@ pub async fn get_project_details(
             Some(HorizonModVersionDto {
                 version: v.version,
                 published: v.published.unwrap_or_default(),
-                game: v.game.unwrap_or_else(|| "26.3".to_string()),
+                game: v
+                    .game
+                    .unwrap_or_else(|| crate::config::endpoints::HORIZON_MINECRAFT_VERSION.into()),
                 file_name: file.name,
                 file_size: file.size.unwrap_or(0),
             })
@@ -314,18 +320,32 @@ pub async fn install_mod(
 
     let client = crate::services::downloader::build_client()?;
     let dest = dest_dir.join(safe_name);
+    let stage = crate::services::downloader::temp_path_for(&dest);
 
-    // Пишем сразу на диск: ресурспак в сотни мегабайт не должен целиком
-    // проходить через память, а временный файл подменяется атомарно.
-    crate::services::downloader::download_file_fresh(&client, &file.url, &dest).await?;
+    // Скачиваем и проверяем SHA-256 во временном файле: при ошибке старый мод
+    // остаётся целым.
+    if let Err(err) =
+        crate::services::downloader::download_file_fresh(&client, &file.url, &stage).await
+    {
+        let _ = tokio::fs::remove_file(&stage).await;
+        return Err(err);
+    }
 
     if let Some(expected_sha256) = &file.sha256 {
-        let actual = crate::services::downloader::hash_file_sha256(&dest).await?;
+        let actual = crate::services::downloader::hash_file_sha256(&stage).await?;
         if !actual.eq_ignore_ascii_case(expected_sha256) {
-            let _ = tokio::fs::remove_file(&dest).await;
+            let _ = tokio::fs::remove_file(&stage).await;
             return Err(AppError::Validation(format!(
                 "Контрольная сумма SHA-256 не совпала для {safe_name}"
             )));
+        }
+    }
+
+    if tokio::fs::rename(&stage, &dest).await.is_err() {
+        let _ = tokio::fs::remove_file(&dest).await;
+        if let Err(err) = tokio::fs::rename(&stage, &dest).await {
+            let _ = tokio::fs::remove_file(&stage).await;
+            return Err(err.into());
         }
     }
 
@@ -346,15 +366,35 @@ pub async fn install_mod(
             crate::storage::json_store::read_json_or_default(&meta_path)
                 .await
                 .unwrap_or_default();
-        // Файл прошлой версии того же проекта больше не нужен: имя у новой
-        // версии обычно другое, и без удаления в сборке остались бы два мода.
+        // Удаляем прежние версии того же проекта (включая `.disabled` и смену `kind`),
+        // не трогая файлы из нецелевых каталогов с тем же именем.
+        let search_dirs = [
+            dest_dir.clone(),
+            paths.instance_horizon_mods_dir(data_dir, instance_id),
+            paths.instance_horizon_native_mods_dir(data_dir, instance_id),
+            paths.instance_shaderpacks_dir(data_dir, instance_id),
+            paths.instance_resourcepacks_dir(data_dir, instance_id),
+        ];
         for old in meta_list
             .iter()
             .filter(|m| m.project_id == project.id && m.file_name != safe_name)
         {
-            let old_path = dest_dir.join(&old.file_name);
-            if old_path.exists() {
-                let _ = tokio::fs::remove_file(old_path).await;
+            let Ok(clean_old) =
+                crate::storage::paths::validate_single_segment(&old.file_name, "bad")
+            else {
+                continue;
+            };
+            let base = clean_old.strip_suffix(".disabled").unwrap_or(&clean_old);
+            for dir in &search_dirs {
+                for candidate in [base.to_string(), format!("{base}.disabled")] {
+                    if candidate == safe_name && dir == &dest_dir {
+                        continue;
+                    }
+                    let old_path = dir.join(&candidate);
+                    if old_path.is_file() {
+                        let _ = tokio::fs::remove_file(old_path).await;
+                    }
+                }
             }
         }
         meta_list.retain(|m| m.project_id != project.id && m.file_name != safe_name);

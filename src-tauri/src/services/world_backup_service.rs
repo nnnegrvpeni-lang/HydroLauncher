@@ -73,15 +73,25 @@ pub async fn world_change_stamp(path: &Path) -> u64 {
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0);
 
-    let Ok(mut entries) = tokio::fs::read_dir(path).await else {
-        return stamp;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        if let Ok(meta) = entry.metadata().await {
+    let mut stack = vec![path.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(mut entries) = tokio::fs::read_dir(&dir).await else {
+            continue;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let Ok(meta) = entry.metadata().await else {
+                continue;
+            };
+            if meta.is_symlink() {
+                continue;
+            }
             if let Ok(modified) = meta.modified() {
                 if let Ok(duration) = modified.duration_since(UNIX_EPOCH) {
                     stamp = stamp.max(duration.as_millis() as u64);
                 }
+            }
+            if meta.is_dir() {
+                stack.push(entry.path());
             }
         }
     }
@@ -125,9 +135,15 @@ pub async fn backup_world(
 
     let source_clone = source.clone();
     let target_clone = target.clone();
-    tokio::task::spawn_blocking(move || zip_directory(&source_clone, &target_clone))
-        .await
-        .map_err(|e| AppError::Process(format!("Не удалось создать резервную копию: {e}")))??;
+    if let Err(err) =
+        tokio::task::spawn_blocking(move || zip_directory(&source_clone, &target_clone))
+            .await
+            .map_err(|e| AppError::Process(format!("Не удалось создать резервную копию: {e}")))
+            .and_then(|inner| inner)
+    {
+        let _ = tokio::fs::remove_file(&target).await;
+        return Err(err);
+    }
 
     let meta = tokio::fs::metadata(&target).await?;
     Ok(WorldBackupEntry {

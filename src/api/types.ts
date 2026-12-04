@@ -173,7 +173,7 @@ export interface GameLog {
 
 export interface GameState {
   instanceId: string;
-  state: 'preparing' | 'launching' | 'running' | 'exited' | 'crashed';
+  state: 'idle' | 'preparing' | 'launching' | 'running' | 'exited' | 'crashed';
   exitCode: number | null;
 }
 

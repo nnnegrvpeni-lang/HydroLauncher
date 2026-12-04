@@ -181,7 +181,13 @@ fn migrate_legacy_layout(paths: &AppPaths, data_dir: &Path) {
     let target_bin = paths.horizon_bin_tag_dir(data_dir, &legacy_tag);
     if bin_dir.exists() && !target_bin.exists() {
         if let Ok(read_dir) = std::fs::read_dir(&bin_dir) {
-            let children: Vec<PathBuf> = read_dir.flatten().map(|entry| entry.path()).collect();
+            // Переносим только файлы/папки старой плоской раскладки (не уже
+            // перенесённые теги с собственным horizon-meta.json).
+            let children: Vec<PathBuf> = read_dir
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| !(path.is_dir() && path.join("horizon-meta.json").is_file()))
+                .collect();
             if !children.is_empty() && std::fs::create_dir_all(&target_bin).is_ok() {
                 for child in children {
                     let Some(name) = child.file_name().map(|n| n.to_owned()) else {
@@ -229,7 +235,13 @@ fn migrate_legacy_prepared(paths: &AppPaths, data_dir: &Path, legacy_tag: &str) 
         let Ok(children) = std::fs::read_dir(&mc_path) else {
             continue;
         };
-        let children: Vec<PathBuf> = children.flatten().map(|child| child.path()).collect();
+        // В старой плоской раскладке лежали конкретные ресурсы (.manifest, assets, libraries и т.п.),
+        // а не соседние каталоги тегов с собственной .manifest внутри.
+        let children: Vec<PathBuf> = children
+            .flatten()
+            .map(|child| child.path())
+            .filter(|path| !(path.is_dir() && path.join(".manifest").is_file()))
+            .collect();
         if children.is_empty() {
             continue;
         }
@@ -571,13 +583,32 @@ async fn download_horizon_binaries(
             ))
         })?;
 
-    let bin_dir = paths.horizon_bin_tag_dir(data_dir, &release.tag_name);
-    if bin_dir.exists() {
-        let _ = tokio::fs::remove_dir_all(&bin_dir).await;
-    }
-    tokio::fs::create_dir_all(&bin_dir).await?;
+    let _resolved_guard = if sanitize_tag(&release.tag_name) != sanitize_tag(&tag) {
+        Some(
+            crate::storage::json_store::lock_key(&format!(
+                "horizon-bin:{}",
+                sanitize_tag(&release.tag_name)
+            ))
+            .await,
+        )
+    } else {
+        None
+    };
 
-    let archive_path = paths.horizon_dir(data_dir).join(archive_name);
+    let bin_dir = paths.horizon_bin_tag_dir(data_dir, &release.tag_name);
+    let stage_dir = paths.horizon_bin_dir(data_dir).join(format!(
+        ".stage-{}-{}",
+        sanitize_tag(&release.tag_name),
+        uuid::Uuid::new_v4()
+    ));
+    tokio::fs::create_dir_all(&stage_dir).await?;
+
+    let archive_path = paths.horizon_dir(data_dir).join(format!(
+        ".{}-{}-{}",
+        sanitize_tag(&release.tag_name),
+        uuid::Uuid::new_v4(),
+        archive_name
+    ));
     emit_progress(
         app,
         instance_id,
@@ -591,13 +622,17 @@ async fn download_horizon_binaries(
         1,
     );
 
-    let _ = tokio::fs::remove_file(&archive_path).await;
-    crate::services::downloader::download_file_fresh(
+    if let Err(err) = crate::services::downloader::download_file_fresh(
         &client,
         &asset.browser_download_url,
         &archive_path,
     )
-    .await?;
+    .await
+    {
+        let _ = tokio::fs::remove_file(&archive_path).await;
+        let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+        return Err(err);
+    }
 
     emit_progress(
         app,
@@ -609,12 +644,25 @@ async fn download_horizon_binaries(
     );
 
     let archive_clone = archive_path.clone();
-    let dest_clone = bin_dir.clone();
-    tokio::task::spawn_blocking(move || extract_archive(&archive_clone, &dest_clone))
-        .await
-        .map_err(|e| AppError::Custom(format!("Ошибка распаковки Horizon: {e}")))??;
-
+    let stage_clone = stage_dir.clone();
+    let extract_res =
+        tokio::task::spawn_blocking(move || extract_archive(&archive_clone, &stage_clone))
+            .await
+            .map_err(|e| AppError::Custom(format!("Ошибка распаковки Horizon: {e}")));
     let _ = tokio::fs::remove_file(&archive_path).await;
+    if let Err(err) = extract_res.and_then(|inner| inner) {
+        let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+        return Err(err);
+    }
+
+    // Удаляем старые бинарники только после успешной распаковки во временную папку.
+    if tokio::fs::try_exists(&bin_dir).await.unwrap_or(false) {
+        tokio::fs::remove_dir_all(&bin_dir).await?;
+    }
+    if let Some(parent) = bin_dir.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    tokio::fs::rename(&stage_dir, &bin_dir).await?;
 
     let meta = HorizonMeta {
         tag_name: release.tag_name.clone(),
@@ -625,7 +673,7 @@ async fn download_horizon_binaries(
     if let Some(parent) = meta_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
-    let _ = crate::storage::json_store::write_json_atomic(&meta_path, &meta).await;
+    crate::storage::json_store::write_json_atomic(&meta_path, &meta).await?;
 
     emit_progress(
         app,
@@ -718,6 +766,12 @@ pub async fn ensure_horizon_prepared(
     java_exec: &str,
 ) -> AppResult<PathBuf> {
     let tag = effective_tag(tag);
+    let _prepare_guard = crate::storage::json_store::lock_key(&format!(
+        "horizon-prepare:{}:{}",
+        details.id,
+        sanitize_tag(&tag)
+    ))
+    .await;
     let prepared_dir = paths.horizon_prepared_dir(data_dir, &details.id, &tag);
     let prepare_root = prepare_bin
         .parent()
@@ -787,20 +841,27 @@ pub async fn ensure_horizon_prepared(
         .arg("--server-jar")
         .arg(&server_jar);
 
-    if let Some(java_home) = Path::new(java_exec).parent().and_then(|p| p.parent()) {
-        cmd.arg("--java-home").arg(java_home);
+    if !java_exec.trim().is_empty() {
+        if let Some(java_home) = Path::new(java_exec)
+            .parent()
+            .and_then(|p| p.parent())
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            cmd.arg("--java-home").arg(java_home);
+        }
     }
 
     emit_progress(
         app,
         instance_id,
         "horizon-prepare",
-        "Подготовка ресурсов Minecraft 26.3 для Horizon…",
+        &format!("Подготовка ресурсов Minecraft {} для Horizon…", details.id),
         0,
         100,
     );
 
     crate::services::process_ext::hide_console(&mut cmd);
+    cmd.kill_on_drop(true);
     let mut child = cmd
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -821,24 +882,44 @@ pub async fn ensure_horizon_prepared(
     });
 
     let mut last_error: Option<String> = None;
+    let prepare_timeout = std::time::Duration::from_secs(15 * 60);
+    let deadline = tokio::time::Instant::now() + prepare_timeout;
     if let Some(stdout) = child.stdout.take() {
         let mut lines = BufReader::new(stdout).lines();
-        while let Ok(Some(line)) = lines.next_line().await {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
-                if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
-                    last_error = Some(err.to_string());
-                } else if let Some(frac) = val.get("fraction").and_then(|v| v.as_f64()) {
-                    let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u64;
-                    emit_progress(
-                        app,
-                        instance_id,
-                        "horizon-prepare",
-                        "Подготовка ресурсов Horizon…",
-                        pct,
-                        100,
-                    );
-                } else if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
-                    emit_progress(app, instance_id, "horizon-prepare", msg, 50, 100);
+        loop {
+            crate::services::jobs::checkpoint().await?;
+            tokio::select! {
+                res = lines.next_line() => {
+                    match res {
+                        Ok(Some(line)) => {
+                            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&line) {
+                                if let Some(err) = val.get("error").and_then(|v| v.as_str()) {
+                                    last_error = Some(err.to_string());
+                                } else if let Some(frac) = val.get("fraction").and_then(|v| v.as_f64()) {
+                                    let pct = (frac.clamp(0.0, 1.0) * 100.0).round() as u64;
+                                    emit_progress(
+                                        app,
+                                        instance_id,
+                                        "horizon-prepare",
+                                        "Подготовка ресурсов Horizon…",
+                                        pct,
+                                        100,
+                                    );
+                                } else if let Some(msg) = val.get("message").and_then(|v| v.as_str()) {
+                                    emit_progress(app, instance_id, "horizon-prepare", msg, 50, 100);
+                                }
+                            }
+                        }
+                        Ok(None) | Err(_) => break,
+                    }
+                }
+                _ = tokio::time::sleep(std::time::Duration::from_millis(250)) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        let _ = child.kill().await;
+                        return Err(AppError::Process(
+                            "Подготовка ресурсов Horizon заняла больше 15 минут и была прервана".into(),
+                        ));
+                    }
                 }
             }
         }
@@ -849,9 +930,9 @@ pub async fn ensure_horizon_prepared(
         None => String::new(),
     };
 
-    let status = child
-        .wait()
+    let status = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait())
         .await
+        .map_err(|_| AppError::Process("horizon-prepare не завершился вовремя".into()))?
         .map_err(|e| AppError::Process(format!("Ошибка ожидания horizon-prepare: {e}")))?;
 
     if !status.success() {

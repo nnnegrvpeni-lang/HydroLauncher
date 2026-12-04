@@ -1,13 +1,13 @@
 use crate::config::endpoints::ADOPTIUM_API_BASE_URL;
 use crate::error::{AppError, AppResult};
 use crate::models::java::JavaRuntime;
-use crate::services::downloader::download_file;
+use crate::services::downloader::download_file_fresh;
 use crate::storage::json_store::lock_key;
 use crate::storage::paths::AppPaths;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
 /// `java -version` не должен вешать интерфейс: зависший процесс убиваем.
@@ -15,15 +15,21 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Повторно опрашивать ту же Java на каждом запуске незачем.
 const PROBE_TTL: Duration = Duration::from_secs(10 * 60);
 
-fn probe_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, JavaRuntime)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, JavaRuntime)>>> = OnceLock::new();
+fn probe_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, Option<SystemTime>, JavaRuntime)>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Option<SystemTime>, JavaRuntime)>>> =
+        OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
 fn cached_probe(exec: &Path) -> Option<JavaRuntime> {
+    let current_mtime = file_mtime(exec);
     let guard = probe_cache().lock().ok()?;
-    let (checked_at, runtime) = guard.get(exec)?;
-    if checked_at.elapsed() < PROBE_TTL {
+    let (checked_at, saved_mtime, runtime) = guard.get(exec)?;
+    if checked_at.elapsed() < PROBE_TTL && *saved_mtime == current_mtime {
         Some(runtime.clone())
     } else {
         None
@@ -31,8 +37,9 @@ fn cached_probe(exec: &Path) -> Option<JavaRuntime> {
 }
 
 fn cache_probe(exec: &Path, runtime: &JavaRuntime) {
+    let mtime = file_mtime(exec);
     if let Ok(mut guard) = probe_cache().lock() {
-        guard.insert(exec.to_path_buf(), (Instant::now(), runtime.clone()));
+        guard.insert(exec.to_path_buf(), (Instant::now(), mtime, runtime.clone()));
     }
 }
 
@@ -55,7 +62,9 @@ impl JavaService {
         let mut candidates: Vec<PathBuf> = Vec::new();
 
         if let Ok(java_home) = std::env::var("JAVA_HOME") {
-            candidates.push(PathBuf::from(java_home).join(java_exec_name()));
+            let home = PathBuf::from(java_home);
+            candidates.push(home.join("bin").join(java_exec_name()));
+            candidates.push(home.join(java_exec_name()));
         }
         if let Ok(path_var) = std::env::var("PATH") {
             for dir in std::env::split_paths(&path_var) {
@@ -63,8 +72,12 @@ impl JavaService {
             }
         }
         for extra in extra_paths {
-            let path = PathBuf::from(extra);
+            let path = PathBuf::from(extra.trim());
+            if path.as_os_str().is_empty() {
+                continue;
+            }
             if path.is_dir() {
+                candidates.push(path.join("bin").join(java_exec_name()));
                 candidates.push(path.join(java_exec_name()));
             } else {
                 candidates.push(path);
@@ -142,37 +155,58 @@ impl JavaService {
         major_version: u32,
     ) -> AppResult<JavaRuntime> {
         let download_url = adoptium_binary_url(major_version);
-        let archive_name = self
-            .resolve_archive_name(&download_url, major_version)
-            .await?;
-
         let runtimes_dir = paths.runtimes_dir(data_dir);
-        let dest_dir = runtimes_dir.join(format!("jdk-{}", major_version));
-        // Старые файлы могли остаться от оборванной распаковки: чистим папку,
-        // иначе в неё попадут бинарники двух разных версий.
-        if tokio::fs::try_exists(&dest_dir).await? {
-            tokio::fs::remove_dir_all(&dest_dir).await?;
+        tokio::fs::create_dir_all(&runtimes_dir).await?;
+
+        // Качаем и распаковываем во временную папку, чтобы не удалять рабочий
+        // рантайм до подтверждения, что новый архив скачался и исправен.
+        let stage_dir = runtimes_dir.join(format!(
+            ".tmp-jdk-{}-{}",
+            major_version,
+            uuid::Uuid::new_v4()
+        ));
+        tokio::fs::create_dir_all(&stage_dir).await?;
+
+        let archive_name = default_archive_name(major_version);
+        let archive_path = stage_dir.join(&archive_name);
+        if let Err(err) = download_file_fresh(&self.client, &download_url, &archive_path).await {
+            let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+            return Err(err);
         }
-        tokio::fs::create_dir_all(&dest_dir).await?;
 
-        let archive_path = dest_dir.join(&archive_name);
-        download_file(&self.client, &download_url, &archive_path, None).await?;
-
-        let extract_result = extract_archive(&archive_path, &dest_dir);
+        let archive_clone = archive_path.clone();
+        let stage_clone = stage_dir.clone();
+        let extract_result =
+            tokio::task::spawn_blocking(move || extract_archive(&archive_clone, &stage_clone))
+                .await
+                .map_err(|e| AppError::Process(format!("Ошибка распаковки Java: {e}")));
         let _ = tokio::fs::remove_file(&archive_path).await;
-        extract_result?;
+        if let Err(err) = extract_result.and_then(|inner| inner) {
+            let _ = tokio::fs::remove_dir_all(&stage_dir).await;
+            return Err(err);
+        }
 
-        // При распаковке может появиться вложенная папка "jdk-XX.Y.Z+N" — нормализуем.
-        let home_dir = find_java_home_dir(&dest_dir)?;
-        let exec = home_dir.join("bin").join(java_exec_name());
-        if !exec.is_file() {
+        let staged_home = find_java_home_dir(&stage_dir)?;
+        let staged_exec = staged_home.join("bin").join(java_exec_name());
+        if !staged_exec.is_file() {
+            let _ = tokio::fs::remove_dir_all(&stage_dir).await;
             return Err(AppError::JavaRequired(format!(
                 "После распаковки JDK {} не найден исполняемый файл java",
                 major_version
             )));
         }
 
-        probe_java(&exec).await
+        let dest_dir = runtimes_dir.join(format!("jdk-{}", major_version));
+        if tokio::fs::try_exists(&dest_dir).await? {
+            tokio::fs::remove_dir_all(&dest_dir).await?;
+        }
+        tokio::fs::rename(&stage_dir, &dest_dir).await?;
+
+        let home_dir = find_java_home_dir(&dest_dir)?;
+        let exec = home_dir.join("bin").join(java_exec_name());
+        let mut runtime = probe_java(&exec).await?;
+        runtime.is_managed = true;
+        Ok(runtime)
     }
 
     /// Возвращает существующий управляемый рантайм нужной мажорной версии
@@ -215,23 +249,10 @@ impl JavaService {
             .find(|runtime| runtime.major_version == major_version))
     }
 
-    /// Определяет имя архива: из заголовка Content-Disposition, иначе — запасной вариант.
-    async fn resolve_archive_name(&self, url: &str, major_version: u32) -> AppResult<String> {
-        let response = self.client.get(url).send().await?.error_for_status()?;
-
-        let fallback = default_archive_name(major_version);
-        let disposition = response
-            .headers()
-            .get(reqwest::header::CONTENT_DISPOSITION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or("");
-
-        let name = disposition
-            .rsplit_once("filename=")
-            .map(|(_, tail)| tail.trim().trim_matches('"').to_string())
-            .filter(|s| !s.is_empty());
-
-        Ok(name.unwrap_or_else(|| fallback.to_string()))
+    /// Определяет имя архива (если нужно отдельно от загрузки).
+    #[allow(dead_code)]
+    async fn resolve_archive_name(&self, _url: &str, major_version: u32) -> AppResult<String> {
+        Ok(default_archive_name(major_version))
     }
 }
 
@@ -258,6 +279,7 @@ fn adoptium_os() -> &'static str {
 fn adoptium_arch() -> &'static str {
     match std::env::consts::ARCH {
         "x86_64" => "x64",
+        "x86" => "x32",
         "aarch64" => "aarch64",
         other => other,
     }
@@ -326,6 +348,14 @@ pub async fn probe_java(exec: &Path) -> AppResult<JavaRuntime> {
             AppError::Process(format!("Не удалось запустить '{}': {}", exec.display(), e))
         })?;
 
+    if !output.status.success() {
+        return Err(AppError::Process(format!(
+            "Java '{}' завершилась с кодом {:?}",
+            exec.display(),
+            output.status.code()
+        )));
+    }
+
     // java -version пишет сведения о версии в stderr. Первой строкой может
     // быть предупреждение (JAVA_TOOL_OPTIONS, _JAVA_OPTIONS), поэтому ищем
     // именно строку с версией, а не берём первую попавшуюся.
@@ -392,6 +422,7 @@ fn parse_java_version(version_line: &str) -> AppResult<(String, u32)> {
         quoted
             .split('.')
             .nth(1)
+            .and_then(|v| v.split(['-', '+', '_']).next())
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| {
                 AppError::JavaRequired(format!("Некорректный номер версии Java: {}", quoted))
@@ -400,6 +431,7 @@ fn parse_java_version(version_line: &str) -> AppResult<(String, u32)> {
         quoted
             .split('.')
             .next()
+            .and_then(|v| v.split(['-', '+', '_']).next())
             .and_then(|v| v.parse().ok())
             .ok_or_else(|| {
                 AppError::JavaRequired(format!("Некорректный номер версии Java: {}", quoted))
@@ -439,11 +471,17 @@ fn find_java_home_dir(dest_dir: &Path) -> AppResult<PathBuf> {
     if dest_dir.join("bin").is_dir() {
         return Ok(dest_dir.to_path_buf());
     }
-    let mut entries = std::fs::read_dir(dest_dir)?;
-    while let Some(entry) = entries.next() {
+    if dest_dir.join("Contents/Home/bin").is_dir() {
+        return Ok(dest_dir.join("Contents/Home"));
+    }
+    let entries = std::fs::read_dir(dest_dir)?;
+    for entry in entries {
         let path = entry?.path();
         if path.join("bin").is_dir() {
             return Ok(path);
+        }
+        if path.join("Contents/Home/bin").is_dir() {
+            return Ok(path.join("Contents/Home"));
         }
     }
     Ok(dest_dir.to_path_buf())
@@ -483,6 +521,14 @@ mod tests {
         assert_eq!(
             parse_java_version("java version \"1.8.0_401\"").unwrap(),
             ("1.8.0_401".into(), 8)
+        );
+        assert_eq!(
+            parse_java_version("openjdk version \"21-ea\"").unwrap(),
+            ("21-ea".into(), 21)
+        );
+        assert_eq!(
+            parse_java_version("openjdk version \"21.0.5+11\"").unwrap(),
+            ("21.0.5+11".into(), 21)
         );
     }
 

@@ -58,7 +58,8 @@ fn normalize_settings(mut settings: AppSettings, paths: &AppPaths) -> AppSetting
 
 pub async fn load_or_init_settings(paths: &AppPaths) -> AppResult<AppSettings> {
     let config_file = paths.config_file();
-    if tokio::fs::try_exists(&config_file).await? {
+    let backup_file = config_file.with_extension("json.bak");
+    if tokio::fs::try_exists(&config_file).await? || tokio::fs::try_exists(&backup_file).await? {
         let stored: AppSettings = read_json_or_default(&config_file).await?;
         return Ok(normalize_settings(stored, paths));
     }

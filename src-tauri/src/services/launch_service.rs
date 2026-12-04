@@ -80,15 +80,9 @@ impl LaunchRegistry {
     ) {
         let mut slots = self.slots.lock().await;
         let running = LaunchSlot::Running { kill_tx, done };
-        match slots.get_mut(&instance_id) {
-            Some(slot) => {
-                *slot = running;
-                self.running.fetch_add(1, Ordering::Relaxed);
-            }
-            None => {
-                slots.insert(instance_id, running);
-                self.running.fetch_add(1, Ordering::Relaxed);
-            }
+        let previous = slots.insert(instance_id, running);
+        if !matches!(previous, Some(LaunchSlot::Running { .. })) {
+            self.running.fetch_add(1, Ordering::Relaxed);
         }
     }
 
@@ -173,7 +167,7 @@ pub async fn prepare_instance(app: AppHandle, instance: Instance) -> AppResult<(
 
     let result = prepare_instance_inner(app.clone(), instance.clone()).await;
     registry.release(&instance.id).await;
-    emit_state(&app, &instance.id, "exited");
+    emit_state(&app, &instance.id, "idle");
     result
 }
 
@@ -302,6 +296,7 @@ pub async fn launch(
     let result = launch_inner(app.clone(), instance.clone(), quick_play).await;
     if result.is_err() {
         registry.release(&instance.id).await;
+        emit_state(&app, &instance.id, "idle");
     }
     result
 }
@@ -346,14 +341,14 @@ async fn launch_inner(
     };
     ensure_version_files(&ctx, &details).await?;
 
-    // 3. Активный офлайн-аккаунт
+    // 3. Активный аккаунт (офлайн или Microsoft)
     let accounts = account_service::load_accounts(&paths, &data_dir).await?;
     let account = accounts
         .accounts
         .iter()
         .find(|a| Some(a.id.as_str()) == accounts.active_account_id.as_deref())
         .or_else(|| accounts.accounts.first())
-        .ok_or_else(|| AppError::Validation("Не найдено ни одного офлайн-аккаунта".into()))?
+        .ok_or_else(|| AppError::Validation("Не найдено ни одного аккаунта".into()))?
         .clone();
 
     // Данные входа: офлайн-профиль или токен Microsoft.
@@ -429,13 +424,15 @@ async fn launch_inner(
                 &instance.jvm_args,
                 &instance.game_args,
             );
-            if let Some(qp) = quick_play.as_ref().filter(|q| !q.value.trim().is_empty()) {
-                if qp.kind == "world" {
-                    args.push("--quickPlaySingleplayer".to_string());
-                    args.push(qp.value.clone());
-                } else if qp.kind == "server" {
-                    args.push("--quickPlayMultiplayer".to_string());
-                    args.push(qp.value.clone());
+            if supports_quick_play(&instance.minecraft_version) {
+                if let Some(qp) = quick_play.as_ref().filter(|q| !q.value.trim().is_empty()) {
+                    if qp.kind == "world" {
+                        args.push("--quickPlaySingleplayer".to_string());
+                        args.push(qp.value.clone());
+                    } else if qp.kind == "server" {
+                        args.push("--quickPlayMultiplayer".to_string());
+                        args.push(qp.value.clone());
+                    }
                 }
             }
 
@@ -549,24 +546,24 @@ async fn launch_inner(
         .join("latest.log");
     let log_sink = prepare_log_sink(&log_path).await;
 
-    if let Some(stdout) = child.stdout.take() {
+    let stdout_pipe = child.stdout.take().map(|stdout| {
         spawn_log_pipe(
             app.clone(),
             instance.id.clone(),
             "stdout",
             stdout,
             log_sink.clone(),
-        );
-    }
-    if let Some(stderr) = child.stderr.take() {
+        )
+    });
+    let stderr_pipe = child.stderr.take().map(|stderr| {
         spawn_log_pipe(
             app.clone(),
             instance.id.clone(),
             "stderr",
             stderr,
             log_sink.clone(),
-        );
-    }
+        )
+    });
     let log_sink_watcher = log_sink.clone();
 
     let (kill_tx, mut kill_rx) = tokio::sync::oneshot::channel::<()>();
@@ -613,6 +610,14 @@ async fn launch_inner(
             }
         }
 
+        // Ждём, пока потоки вывода дочитают буфер, прежде чем писать финальную строку.
+        if let Some(handle) = stdout_pipe {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        }
+        if let Some(handle) = stderr_pipe {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        }
+
         // Нормальный выход — только код 0. Ненулевой код или сигнал считаем падением.
         let state = classify_exit(was_killed, exit_code);
 
@@ -625,6 +630,7 @@ async fn launch_inner(
             let footer = format!("=== Игра завершилась: {state} (код {code}) ===\n");
             let mut file = sink.lock().await;
             let _ = file.write_all(footer.as_bytes()).await;
+            let _ = file.flush().await;
         }
 
         emit_state_with_code(&watcher_app, &watcher_instance.id, state, exit_code);
@@ -658,12 +664,12 @@ pub async fn running_ids(app: AppHandle) -> Vec<String> {
 async fn kill_game_process(child: &mut tokio::process::Child) {
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
-        let _ = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .await;
+            .stderr(std::process::Stdio::null());
+        crate::services::process_ext::hide_console(&mut cmd);
+        let _ = cmd.status().await;
     }
 
     #[cfg(unix)]
@@ -778,7 +784,7 @@ fn spawn_log_pipe(
     stream: &'static str,
     reader: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     sink: Option<LogSink>,
-) {
+) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::io::{AsyncBufReadExt, BufReader};
         let mut lines = BufReader::new(reader).lines();
@@ -803,7 +809,28 @@ fn spawn_log_pipe(
                 },
             );
         }
-    });
+    })
+}
+
+/// Флаги `--quickPlay*` появились только в Minecraft 1.20 (снапшоты 23w14a+).
+fn supports_quick_play(mc_version: &str) -> bool {
+    let trimmed = mc_version.trim();
+    if let Some((y_str, w_str)) = trimmed.split_once('w') {
+        if let Ok(year) = y_str.parse::<u32>() {
+            let week: u32 = w_str
+                .chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0);
+            return year > 23 || (year == 23 && week >= 14);
+        }
+    }
+    let clean = trimmed.split(['-', '+']).next().unwrap_or(trimmed);
+    let mut parts = clean.split('.');
+    let major: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    major >= 26 || (major == 1 && minor >= 20)
 }
 
 fn emit_state(app: &AppHandle, instance_id: &str, state: &str) {
@@ -936,5 +963,16 @@ mod tests {
         assert!(registry.take("inst-1").await.is_none());
         assert!(!registry.has_running());
         assert!(registry.try_reserve("inst-1").await.is_ok());
+    }
+
+    #[test]
+    fn quick_play_only_enabled_on_1_20_and_newer() {
+        assert!(!super::supports_quick_play("1.12.2"));
+        assert!(!super::supports_quick_play("1.19.4"));
+        assert!(!super::supports_quick_play("23w07a"));
+        assert!(super::supports_quick_play("23w14a"));
+        assert!(super::supports_quick_play("1.20"));
+        assert!(super::supports_quick_play("1.21.4"));
+        assert!(super::supports_quick_play("26.1"));
     }
 }

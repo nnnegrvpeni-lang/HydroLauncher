@@ -6,13 +6,16 @@ use crate::models::mojang::{
     AssetIndexFile, DownloadArtifact, Library, VersionDetails, VersionManifest, VersionSummary,
 };
 use crate::services::downloader::{download_file, get_json};
-use crate::services::java_rules::{library_allows, native_classifier, rule_allows};
+use crate::services::java_rules::{evaluate_rules, library_allows, native_classifier};
 use crate::storage::paths::AppPaths;
-use std::path::{Path, PathBuf};
+use futures_util::stream::{self, StreamExt};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tauri::{AppHandle, Emitter};
-use tokio::sync::Semaphore;
+
+const MANIFEST_CACHE_TTL: Duration = Duration::from_secs(15 * 60);
 
 pub fn http_client() -> reqwest::Client {
     crate::services::downloader::build_client().unwrap_or_else(|_| reqwest::Client::new())
@@ -36,7 +39,15 @@ impl MojangService {
     ) -> AppResult<VersionManifest> {
         let cache_file = paths.version_manifest_cache(data_dir);
 
-        if tokio::fs::try_exists(&cache_file).await.unwrap_or(false) {
+        let cached_fresh = tokio::fs::metadata(&cache_file)
+            .await
+            .ok()
+            .and_then(|meta| meta.modified().ok())
+            .and_then(|modified| modified.elapsed().ok())
+            .map(|age| age < MANIFEST_CACHE_TTL)
+            .unwrap_or(false);
+
+        if cached_fresh {
             if let Ok(bytes) = tokio::fs::read(&cache_file).await {
                 if let Ok(manifest) = serde_json::from_slice::<VersionManifest>(&bytes) {
                     return Ok(manifest);
@@ -44,13 +55,21 @@ impl MojangService {
             }
         }
 
-        let manifest: VersionManifest = get_json(&self.client, MOJANG_VERSION_MANIFEST_URL).await?;
-        let json = serde_json::to_vec(&manifest)?;
-        if let Some(parent) = cache_file.parent() {
-            let _ = tokio::fs::create_dir_all(parent).await;
+        match get_json::<VersionManifest>(&self.client, MOJANG_VERSION_MANIFEST_URL).await {
+            Ok(manifest) => {
+                let _ = crate::storage::json_store::write_json_atomic(&cache_file, &manifest).await;
+                Ok(manifest)
+            }
+            Err(err) => {
+                // В офлайне отдаём устаревший кэш, если он есть и валиден.
+                if let Ok(bytes) = tokio::fs::read(&cache_file).await {
+                    if let Ok(manifest) = serde_json::from_slice::<VersionManifest>(&bytes) {
+                        return Ok(manifest);
+                    }
+                }
+                Err(err)
+            }
         }
-        let _ = tokio::fs::write(&cache_file, json).await;
-        Ok(manifest)
     }
 
     pub async fn fetch_version_details(&self, version_url: &str) -> AppResult<VersionDetails> {
@@ -159,19 +178,12 @@ pub async fn ensure_version_files(ctx: &InstallContext, details: &VersionDetails
     install_version_files(ctx, details).await
 }
 
-/// Собирает результат параллельных загрузок: первая ошибка становится
-/// причиной провала установки, а не теряется в `JoinHandle`.
-async fn collect_download_results(
-    handles: Vec<tokio::task::JoinHandle<AppResult<()>>>,
-) -> AppResult<()> {
+/// Собирает результаты параллельных загрузок в одном потоке без потери `CURRENT_JOB`.
+fn summarize_download_outcomes(outcomes: Vec<AppResult<()>>) -> AppResult<()> {
     let mut failed = 0usize;
     let mut first_error: Option<String> = None;
 
-    for handle in handles {
-        let outcome = match handle.await {
-            Ok(result) => result,
-            Err(err) => Err(AppError::Process(format!("Задача загрузки упала: {err}"))),
-        };
+    for outcome in outcomes {
         if let Err(err) = outcome {
             failed += 1;
             if first_error.is_none() {
@@ -233,69 +245,76 @@ async fn download_assets(ctx: &InstallContext, details: &VersionDetails) -> AppR
 
     let total = index.objects.len() as u64;
     let done = Arc::new(AtomicU64::new(0));
-    let semaphore = Arc::new(Semaphore::new(ctx.max_concurrent));
-    let mut handles = Vec::new();
+    let client = http_client();
+    let concurrency = ctx.max_concurrent.max(1);
 
     emit_progress(ctx, "assets", "Скачивание ассетов…", 0, total);
 
-    for (name, obj) in index.objects {
-        let client = http_client();
-        let assets_dir = assets_dir.clone();
-        let semaphore = semaphore.clone();
-        let done = done.clone();
-        let app = ctx.app.clone();
-        let instance_id = ctx.instance_id.clone();
+    let outcomes: Vec<AppResult<()>> = stream::iter(index.objects.into_iter())
+        .map(|(_name, obj)| {
+            let client = client.clone();
+            let assets_dir = assets_dir.clone();
+            let done = done.clone();
+            let app = ctx.app.clone();
+            let instance_id = ctx.instance_id.clone();
+            async move {
+                if obj.hash.len() < 2 || !obj.hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(AppError::Validation(format!(
+                        "Некорректный хеш ассета: {}",
+                        obj.hash
+                    )));
+                }
+                let hash_prefix = obj.hash[..2].to_string();
+                let dest = assets_dir
+                    .join("objects")
+                    .join(&hash_prefix)
+                    .join(&obj.hash);
+                let url = format!("{}/{}/{}", MOJANG_RESOURCES_BASE_URL, hash_prefix, obj.hash);
+                download_file(&client, &url, &dest, Some(&obj.hash)).await?;
 
-        handles.push(tokio::spawn(async move {
-            let _permit = semaphore.acquire_owned().await;
-            let hash_prefix = obj
-                .hash
-                .get(..2)
-                .ok_or_else(|| {
-                    AppError::Validation(format!("Некорректный хеш ассета: {}", obj.hash))
-                })?
-                .to_string();
-            let dest = assets_dir
-                .join("objects")
-                .join(&hash_prefix)
-                .join(&obj.hash);
-            let url = format!("{}/{}/{}", MOJANG_RESOURCES_BASE_URL, hash_prefix, obj.hash);
-            download_file(&client, &url, &dest, Some(&obj.hash)).await?;
-
-            let current = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if current % 64 == 0 {
-                let percent = if total == 0 {
-                    0.0
-                } else {
-                    (current as f64 / total as f64) * 100.0
-                };
-                let _ = app.emit(
-                    "launch://progress",
-                    LaunchProgressEvent {
-                        instance_id,
-                        stage: "assets".into(),
-                        message: format!("Ассеты: {} / {}", current, total),
-                        current,
-                        total,
-                        percent,
-                    },
-                );
+                let current = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if current % 64 == 0 {
+                    let percent = if total == 0 {
+                        0.0
+                    } else {
+                        (current as f64 / total as f64) * 100.0
+                    };
+                    let msg = format!("Ассеты: {} / {}", current, total);
+                    let _ = app.emit(
+                        "launch://progress",
+                        LaunchProgressEvent {
+                            instance_id,
+                            stage: "assets".into(),
+                            message: msg.clone(),
+                            current,
+                            total,
+                            percent,
+                        },
+                    );
+                    crate::services::jobs::progress(percent, msg);
+                }
+                Ok(())
             }
-            let _ = name;
-            Ok::<(), AppError>(())
-        }));
-    }
+        })
+        .buffer_unordered(concurrency)
+        .collect()
+        .await;
 
-    collect_download_results(handles).await?;
+    summarize_download_outcomes(outcomes)?;
     emit_progress(ctx, "assets", "Ассеты скачаны", total, total);
     Ok(())
 }
 
 fn artifact_path(coords: &str, artifact: &DownloadArtifact) -> String {
-    artifact
-        .path
-        .clone()
-        .unwrap_or_else(|| maven_artifact_path(coords))
+    if let Some(path) = artifact.path.as_deref() {
+        let safe = Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+        if safe && !path.contains(':') {
+            return path.to_string();
+        }
+    }
+    maven_artifact_path(coords)
 }
 
 /// Классификатор нативов из карты `natives` самой библиотеки: в старых
@@ -327,76 +346,87 @@ fn library_natives_artifact(lib: &Library) -> Option<&DownloadArtifact> {
 
 async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> AppResult<()> {
     let libs_dir = ctx.paths.libraries_dir(&ctx.data_dir);
-    let allowed: Vec<(&Library, &DownloadArtifact)> = details
+    let items: Vec<(String, String, String)> = details
         .libraries
         .iter()
         .filter(|l| library_allows(l))
-        .filter_map(|l| library_main_artifact(l).map(|artifact| (l, artifact)))
+        .filter_map(|l| {
+            library_main_artifact(l).map(|artifact| {
+                (
+                    artifact_path(&l.name, artifact),
+                    artifact.url.clone(),
+                    artifact.sha1.clone(),
+                )
+            })
+        })
         .collect();
 
-    let total = allowed.len() as u64;
+    let total = items.len() as u64;
     emit_progress(ctx, "libraries", "Скачивание библиотек…", 0, total);
 
     let done = Arc::new(AtomicU64::new(0));
-    let semaphore = Arc::new(Semaphore::new(ctx.max_concurrent));
-    let mut handles = Vec::new();
+    let client = http_client();
+    let concurrency = ctx.max_concurrent.max(1);
 
-    for (lib, artifact) in allowed {
-        let maven_path = artifact_path(&lib.name, artifact);
-        let client = http_client();
-        let dest = libs_dir.join(&maven_path);
-        let url = artifact.url.clone();
-        let sha = artifact.sha1.clone();
-        let semaphore = semaphore.clone();
-        let done = done.clone();
-        let app = ctx.app.clone();
-        let instance_id = ctx.instance_id.clone();
-
-        handles.push(tokio::spawn(async move {
-            let _permit = semaphore.acquire_owned().await;
-            download_file(&client, &url, &dest, Some(&sha)).await?;
-            let current = done.fetch_add(1, Ordering::Relaxed) + 1;
-            if current % 8 == 0 {
-                let percent = if total == 0 {
-                    0.0
-                } else {
-                    (current as f64 / total as f64) * 100.0
-                };
-                let _ = app.emit(
-                    "launch://progress",
-                    LaunchProgressEvent {
-                        instance_id,
-                        stage: "libraries".into(),
-                        message: format!("Библиотеки: {} / {}", current, total),
-                        current,
-                        total,
-                        percent,
-                    },
-                );
+    let outcomes: Vec<AppResult<()>> = stream::iter(items.into_iter())
+        .map(|(maven_path, url, sha1)| {
+            let client = client.clone();
+            let libs_dir = libs_dir.clone();
+            let done = done.clone();
+            let app = ctx.app.clone();
+            let instance_id = ctx.instance_id.clone();
+            async move {
+                let dest = libs_dir.join(&maven_path);
+                download_file(&client, &url, &dest, Some(&sha1)).await?;
+                let current = done.fetch_add(1, Ordering::Relaxed) + 1;
+                if current % 8 == 0 {
+                    let percent = if total == 0 {
+                        0.0
+                    } else {
+                        (current as f64 / total as f64) * 100.0
+                    };
+                    let msg = format!("Библиотеки: {} / {}", current, total);
+                    let _ = app.emit(
+                        "launch://progress",
+                        LaunchProgressEvent {
+                            instance_id,
+                            stage: "libraries".into(),
+                            message: msg.clone(),
+                            current,
+                            total,
+                            percent,
+                        },
+                    );
+                    crate::services::jobs::progress(percent, msg);
+                }
+                Ok(())
             }
-            Ok::<(), AppError>(())
-        }));
-    }
+        })
+        .buffer_unordered(concurrency)
+        .collect()
+        .await;
 
-    collect_download_results(handles).await?;
+    summarize_download_outcomes(outcomes)?;
     emit_progress(ctx, "libraries", "Библиотеки скачаны", total, total);
     Ok(())
 }
 
-/// Преобразует Maven-координаты "group:artifact:version[:classifier]" в относительный путь.
+/// Преобразует Maven-координаты `"group:artifact:version[:classifier][@ext]"`
+/// в безопасный относительный путь.
 pub fn maven_artifact_path(coords: &str) -> String {
-    let parts: Vec<&str> = coords.split(':').collect();
+    let (base_coords, ext) = match coords.split_once('@') {
+        Some((head, ext)) if !ext.trim().is_empty() => (head, ext.trim()),
+        _ => (coords, "jar"),
+    };
+    let parts: Vec<&str> = base_coords.split(':').collect();
     if parts.len() < 3 {
-        return coords.replace(':', "/");
+        return base_coords.replace(':', "/");
     }
     let group = parts[0].replace('.', "/");
     let artifact = parts[1];
     let version = parts[2];
-    let classifier_ext = parts.get(3).map(|c| format!("-{}", c)).unwrap_or_default();
-    format!(
-        "{}/{}/{}/{}-{}{}.jar",
-        group, artifact, version, artifact, version, classifier_ext
-    )
+    let classifier_ext = parts.get(3).map(|c| format!("-{c}")).unwrap_or_default();
+    format!("{group}/{artifact}/{version}/{artifact}-{version}{classifier_ext}.{ext}")
 }
 
 async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> AppResult<()> {
@@ -413,6 +443,7 @@ async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> App
     let total = natives_libs.len() as u64;
     emit_progress(ctx, "natives", "Распаковка нативных библиотек…", 0, total);
 
+    let client = http_client();
     for (idx, (lib, natives_artifact)) in natives_libs.iter().enumerate() {
         let maven_path = artifact_path(&lib.name, natives_artifact);
         let jar_path = ctx.paths.libraries_dir(&ctx.data_dir).join(&maven_path);
@@ -420,7 +451,7 @@ async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> App
         // Скачиваем или сверяем всегда: лежащий в кэше jar мог быть обрезан
         // или подменён, а распаковка идёт прямо в игру.
         download_file(
-            &http_client(),
+            &client,
             &natives_artifact.url,
             &jar_path,
             Some(&natives_artifact.sha1),
@@ -441,45 +472,62 @@ async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> App
 }
 
 async fn extract_native_binaries(jar_path: &Path, dest: &Path) -> AppResult<()> {
-    let file = std::fs::File::open(jar_path)?;
-    let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+    let jar_owned = jar_path.to_path_buf();
+    let dest_owned = dest.to_path_buf();
+    tokio::task::spawn_blocking(move || -> AppResult<()> {
+        const MAX_NATIVE_BYTES: u64 = 256 * 1024 * 1024;
+        let file = std::fs::File::open(&jar_owned)?;
+        let mut archive = zip::ZipArchive::new(std::io::BufReader::new(file))?;
+        let mut total_written = 0u64;
 
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        if entry.is_dir() {
-            continue;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() || crate::storage::archive::is_zip_symlink(&entry) {
+                continue;
+            }
+            let Some(relative) = entry.enclosed_name() else {
+                continue;
+            };
+            if !relative
+                .components()
+                .all(|component| matches!(component, Component::Normal(_)))
+            {
+                continue;
+            }
+            let name = entry.name();
+            if name.starts_with("META-INF") {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let is_binary = lower.ends_with(".dll")
+                || lower.ends_with(".so")
+                || lower.ends_with(".dylib")
+                || lower.ends_with(".jnilib");
+            if !is_binary {
+                continue;
+            }
+            let Some(file_name) = relative.file_name() else {
+                continue;
+            };
+            std::fs::create_dir_all(&dest_owned)?;
+            let out_path = dest_owned.join(file_name);
+            let mut out_file = std::fs::File::create(&out_path)?;
+            let remaining = MAX_NATIVE_BYTES.saturating_sub(total_written);
+            let written = crate::storage::archive::copy_bounded(
+                &mut entry,
+                &mut out_file,
+                remaining,
+                "Архив нативных библиотек больше допустимого размера",
+            )
+            .inspect_err(|_| {
+                drop(std::fs::remove_file(&out_path));
+            })?;
+            total_written = total_written.saturating_add(written);
         }
-        // Только обычные компоненты пути: запись не должна выходить за папку
-        // нативов, даже если в jar лежит абсолютный путь.
-        let Some(relative) = entry.enclosed_name() else {
-            continue;
-        };
-        if !relative
-            .components()
-            .all(|component| matches!(component, std::path::Component::Normal(_)))
-        {
-            continue;
-        }
-        let name = entry.name().to_string();
-        if name.starts_with("META-INF") {
-            continue;
-        }
-        let lower = name.to_ascii_lowercase();
-        let is_binary = lower.ends_with(".dll")
-            || lower.ends_with(".so")
-            || lower.ends_with(".dylib")
-            || lower.ends_with(".jnilib");
-        if !is_binary {
-            continue;
-        }
-        let out_path = dest.join(relative);
-        if let Some(parent) = out_path.parent() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
-        let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
-    }
-    Ok(())
+        Ok(())
+    })
+    .await
+    .map_err(|e| AppError::Process(format!("Ошибка распаковки нативов: {e}")))?
 }
 
 async fn write_version_json(ctx: &InstallContext, details: &VersionDetails) -> AppResult<()> {
@@ -555,6 +603,14 @@ impl LaunchSession {
     }
 }
 
+fn normalize_arg_path(raw: &str) -> String {
+    if raw.starts_with("\\\\") {
+        raw.to_string()
+    } else {
+        raw.replace('\\', "/")
+    }
+}
+
 pub fn compute_launch_args(
     details: &VersionDetails,
     assets_dir: &Path,
@@ -567,11 +623,19 @@ pub fn compute_launch_args(
     extra_jvm_args: &[String],
     extra_game_args: &[String],
 ) -> Vec<String> {
-    let natives_str = natives_dir.to_string_lossy().replace('\\', "/");
-    let libs_str = libs_dir.to_string_lossy().replace('\\', "/");
-    let classpath_str = classpath.replace('\\', "/");
-    let game_dir_str = game_dir.to_string_lossy().replace('\\', "/");
-    let assets_str = assets_dir.to_string_lossy().replace('\\', "/");
+    let natives_str = normalize_arg_path(&natives_dir.to_string_lossy());
+    let libs_str = normalize_arg_path(&libs_dir.to_string_lossy());
+    let classpath_str = if std::env::consts::OS == "windows" {
+        classpath
+            .split(';')
+            .map(normalize_arg_path)
+            .collect::<Vec<_>>()
+            .join(";")
+    } else {
+        classpath.to_string()
+    };
+    let game_dir_str = normalize_arg_path(&game_dir.to_string_lossy());
+    let assets_str = normalize_arg_path(&assets_dir.to_string_lossy());
 
     let mut args: Vec<String> = vec![
         format!("-Xmx{}M", memory_mb),
@@ -599,8 +663,6 @@ pub fn compute_launch_args(
         args.push("-cp".to_string());
         args.push(classpath_str.clone());
     }
-
-    args.extend(extra_jvm_args.iter().cloned());
 
     if let Some(launch_args) = &details.arguments {
         for entry in &launch_args.jvm {
@@ -643,6 +705,8 @@ pub fn compute_launch_args(
             }
         }
     }
+
+    args.extend(extra_jvm_args.iter().cloned());
 
     args.push(details.main_class.clone());
 
@@ -851,17 +915,7 @@ fn replace_game_placeholders(
 }
 
 fn conditional_allows(rules: &[crate::models::mojang::LibraryRule]) -> bool {
-    if rules.is_empty() {
-        return true;
-    }
-    rules
-        .iter()
-        .filter(|r| r.action == "allow")
-        .any(rule_allows)
-        && !rules
-            .iter()
-            .filter(|r| r.action == "disallow")
-            .any(rule_allows)
+    evaluate_rules(rules)
 }
 
 #[cfg(test)]
@@ -1043,5 +1097,17 @@ mod tests {
 
         assert!(library_main_artifact(&lib).is_none());
         assert!(library_natives_artifact(&lib).is_some());
+    }
+
+    #[test]
+    fn maven_artifact_path_supports_at_extension() {
+        assert_eq!(
+            maven_artifact_path("de.oceanlabs.mcp:mcp_config:1.20.1:mappings@zip"),
+            "de/oceanlabs/mcp/mcp_config/1.20.1/mcp_config-1.20.1-mappings.zip"
+        );
+        assert_eq!(
+            maven_artifact_path("net.fabricmc:tiny-mappings-parser:0.3.0"),
+            "net/fabricmc/tiny-mappings-parser/0.3.0/tiny-mappings-parser-0.3.0.jar"
+        );
     }
 }

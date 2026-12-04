@@ -153,7 +153,7 @@ where
 
 /// Уникальное имя временного файла: один и тот же ассет или библиотеку могут
 /// качать параллельно несколько сборок, и общий `.tmp` они бы затёрли.
-fn temp_path_for(dest: &Path) -> PathBuf {
+pub(crate) fn temp_path_for(dest: &Path) -> PathBuf {
     let mut name = dest
         .file_name()
         .map(|value| value.to_os_string())

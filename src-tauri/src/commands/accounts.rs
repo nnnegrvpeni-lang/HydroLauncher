@@ -83,6 +83,9 @@ pub async fn microsoft_login(
     let auth_url = tauri::Url::parse(flow.auth_url())
         .map_err(|_| AppError::Custom("Microsoft вернул некорректный адрес входа".into()))?;
 
+    static LOGIN_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let my_gen = LOGIN_GENERATION.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+
     if let Some(previous) = app.get_webview_window(LOGIN_WINDOW) {
         let _ = previous.close();
     }
@@ -94,11 +97,18 @@ pub async fn microsoft_login(
             .min_inner_size(500.0, 500.0)
             .center()
             .focused(true)
+            .incognito(true)
             .build()
             .map_err(|e| AppError::Custom(format!("Не удалось открыть окно входа: {e}")))?;
 
+    let expected_reply = tauri::Url::parse(MICROSOFT_AUTH_REPLY_URL)
+        .map_err(|_| AppError::Custom("Некорректный адрес перенаправления".into()))?;
     let started = Instant::now();
     let code = loop {
+        if LOGIN_GENERATION.load(std::sync::atomic::Ordering::SeqCst) != my_gen {
+            return Err(AppError::Custom("Вход перезапущен в другом окне".into()));
+        }
+
         if started.elapsed() > LOGIN_TIMEOUT {
             let _ = window.close();
             return Err(AppError::Custom(
@@ -111,15 +121,27 @@ pub async fn microsoft_login(
         }
 
         match window.url() {
-            Ok(current) if current.as_str().starts_with(MICROSOFT_AUTH_REPLY_URL) => {
+            Ok(current)
+                if current.origin() == expected_reply.origin()
+                    && current.path() == expected_reply.path() =>
+            {
                 let mut auth_code = None;
+                let mut returned_state = None;
                 let mut denied = false;
                 for (key, value) in current.query_pairs() {
                     match key.as_ref() {
                         "code" => auth_code = Some(value.into_owned()),
+                        "state" => returned_state = Some(value.into_owned()),
                         "error" => denied = true,
                         _ => {}
                     }
+                }
+
+                if returned_state.as_deref() != Some(flow.csrf_state()) {
+                    let _ = window.close();
+                    return Err(AppError::Custom(
+                        "Ответ авторизации Microsoft не прошёл проверку состояния (CSRF)".into(),
+                    ));
                 }
 
                 if let Some(code) = auth_code {

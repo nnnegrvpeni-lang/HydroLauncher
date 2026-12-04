@@ -285,10 +285,7 @@ impl JobsRegistry {
             }
         }
 
-        let persisted = match tokio::fs::read(&path).await {
-            Ok(bytes) if !bytes.is_empty() => serde_json::from_slice::<Vec<JobRecord>>(&bytes).ok(),
-            _ => None,
-        };
+        let persisted = read_jobs_with_backup(&path).await;
 
         let snapshot = {
             let mut state = self.lock();
@@ -395,6 +392,18 @@ impl JobsRegistry {
         self.ensure_loaded(data_dir).await;
         let (id, control) = self.register(app, spec.clone());
 
+        // Не занимаем слот семафора и блокировку сборки, пока задача на паузе в очереди.
+        loop {
+            if control.is_canceled() {
+                self.finish(app, &id, JobStatus::Canceled, None);
+                return Err(AppError::Canceled);
+            }
+            if !control.is_paused() {
+                break;
+            }
+            control.wait_resumed().await;
+        }
+
         let permit: OwnedSemaphorePermit = match self.inner.semaphore.clone().acquire_owned().await
         {
             Ok(permit) => permit,
@@ -427,6 +436,9 @@ impl JobsRegistry {
             None => None,
         };
 
+        if control.is_paused() {
+            control.wait_resumed().await;
+        }
         if control.is_canceled() {
             self.finish(app, &id, JobStatus::Canceled, None);
             drop(permit);
@@ -435,8 +447,10 @@ impl JobsRegistry {
 
         control.mark_started();
         self.transition(app, &id, |record| {
-            record.status = JobStatus::Running;
-            record.message = "Выполняется".into();
+            if !control.is_canceled() && !control.is_paused() {
+                record.status = JobStatus::Running;
+                record.message = "Выполняется".into();
+            }
         });
 
         let context = JobContext {
@@ -459,6 +473,11 @@ impl JobsRegistry {
                 Ok(value)
             }
             Err(AppError::Canceled) => {
+                self.finish(app, &id, JobStatus::Canceled, None);
+                Err(AppError::Canceled)
+            }
+            Err(err) if control.is_canceled() => {
+                let _ = err;
                 self.finish(app, &id, JobStatus::Canceled, None);
                 Err(AppError::Canceled)
             }
@@ -530,18 +549,23 @@ impl JobsRegistry {
                 .records
                 .get(id)
                 .ok_or_else(|| AppError::NotFound("Задача не найдена".into()))?;
-            if record.status.is_terminal() {
-                return Err(AppError::Validation("Задача уже завершена".into()));
+            if record.status.is_terminal() || record.status == JobStatus::Canceling {
+                return Err(AppError::Validation("Задача уже завершается".into()));
             }
             state.controls.get(id).cloned()
         };
 
-        if let Some(control) = control {
+        if let Some(control) = &control {
+            if control.is_canceled() {
+                return Err(AppError::Validation("Задача уже отменяется".into()));
+            }
             control.pause();
         }
         self.transition(app, id, |record| {
-            record.status = JobStatus::Paused;
-            record.message = "На паузе".into();
+            if !record.status.is_terminal() && record.status != JobStatus::Canceling {
+                record.status = JobStatus::Paused;
+                record.message = "На паузе".into();
+            }
         });
         Ok(())
     }
@@ -553,27 +577,32 @@ impl JobsRegistry {
                 .records
                 .get(id)
                 .ok_or_else(|| AppError::NotFound("Задача не найдена".into()))?;
-            if record.status.is_terminal() {
-                return Err(AppError::Validation("Задача уже завершена".into()));
+            if record.status.is_terminal() || record.status == JobStatus::Canceling {
+                return Err(AppError::Validation("Задача уже завершается".into()));
             }
             state.controls.get(id).cloned()
         };
 
         let started = control.as_ref().map(|c| c.is_started()).unwrap_or(false);
-        if let Some(control) = control {
+        if let Some(control) = &control {
+            if control.is_canceled() {
+                return Err(AppError::Validation("Задача уже отменяется".into()));
+            }
             control.resume();
         }
         self.transition(app, id, |record| {
-            record.status = if started {
-                JobStatus::Running
-            } else {
-                JobStatus::Queued
-            };
-            record.message = if started {
-                "Продолжение…".into()
-            } else {
-                "В очереди".into()
-            };
+            if !record.status.is_terminal() && record.status != JobStatus::Canceling {
+                record.status = if started {
+                    JobStatus::Running
+                } else {
+                    JobStatus::Queued
+                };
+                record.message = if started {
+                    "Продолжение…".into()
+                } else {
+                    "В очереди".into()
+                };
+            }
         });
         Ok(())
     }
@@ -660,9 +689,28 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-/// Запись очереди на диск. Файл небольшой, переходы редкие, поэтому проще
-/// сделать это синхронно, чем держать отдельный писатель и гонки версий.
+async fn read_jobs_with_backup(path: &Path) -> Option<Vec<JobRecord>> {
+    for candidate in [path.to_path_buf(), path.with_extension("json.bak")] {
+        if let Ok(bytes) = tokio::fs::read(&candidate).await {
+            if !bytes.is_empty() {
+                if let Ok(records) = serde_json::from_slice::<Vec<JobRecord>>(&bytes) {
+                    return Some(records);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Запись очереди на диск под отдельным mutex, чтобы параллельные переходы
+/// разных задач не перетирали `.tmp` / `.bak`.
 fn write_snapshot(path: &Path, records: &[JobRecord]) {
+    static SNAPSHOT_WRITE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    let _write_guard = SNAPSHOT_WRITE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+
     let Ok(json) = serde_json::to_vec_pretty(records) else {
         return;
     };
@@ -672,7 +720,7 @@ fn write_snapshot(path: &Path, records: &[JobRecord]) {
         }
     }
 
-    let tmp = path.with_extension("json.tmp");
+    let tmp = path.with_extension(format!("json.tmp-{}", std::process::id()));
     if std::fs::write(&tmp, &json).is_err() {
         return;
     }

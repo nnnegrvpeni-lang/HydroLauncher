@@ -50,6 +50,7 @@ struct DeviceToken {
 #[derive(Debug, Clone)]
 pub struct LoginFlow {
     verifier: String,
+    csrf_state: String,
     session_id: String,
     auth_url: String,
 }
@@ -57,6 +58,10 @@ pub struct LoginFlow {
 impl LoginFlow {
     pub fn auth_url(&self) -> &str {
         &self.auth_url
+    }
+
+    pub fn csrf_state(&self) -> &str {
+        &self.csrf_state
     }
 
     pub fn session_id(&self) -> &str {
@@ -166,6 +171,8 @@ struct OAuthToken {
 #[derive(Deserialize)]
 struct MinecraftToken {
     access_token: String,
+    #[serde(default)]
+    expires_in: Option<u64>,
 }
 
 fn auth_file(paths: &AppPaths, data_dir: &Path) -> std::path::PathBuf {
@@ -458,6 +465,7 @@ async fn ensure_device(store: &mut AuthStore) -> AppResult<(DeviceState, DateTim
 async fn sisu_authenticate(
     device: &DeviceState,
     challenge: &str,
+    csrf_state: &str,
     current_date: DateTime<Utc>,
 ) -> AppResult<(String, String)> {
     let key = device.proof_key()?;
@@ -471,7 +479,7 @@ async fn sisu_authenticate(
             "Query": {
                 "code_challenge": challenge,
                 "code_challenge_method": "S256",
-                "state": generate_verifier(),
+                "state": csrf_state,
                 "prompt": "select_account"
             },
             "RedirectUri": MICROSOFT_AUTH_REPLY_URL,
@@ -776,15 +784,32 @@ pub async fn begin_login(paths: &AppPaths, data_dir: &Path) -> AppResult<LoginFl
 
     let (device, date) = ensure_device(&mut store).await?;
     let verifier = generate_verifier();
+    let csrf_state = generate_verifier();
     let challenge = challenge_for(&verifier);
-    let (session_id, auth_url) = sisu_authenticate(&device, &challenge, date).await?;
+    let (session_id, auth_url) = sisu_authenticate(&device, &challenge, &csrf_state, date).await?;
 
-    write_locked(&file, &store).await?;
+    save_auth_store(&file, &store).await?;
     Ok(LoginFlow {
         verifier,
+        csrf_state,
         session_id,
         auth_url,
     })
+}
+
+async fn save_auth_store(file: &Path, store: &AuthStore) -> AppResult<()> {
+    write_locked(file, store).await?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o600);
+        let _ = tokio::fs::set_permissions(file, perms).await;
+        let backup = file.with_extension("json.bak");
+        if tokio::fs::try_exists(&backup).await.unwrap_or(false) {
+            let _ = tokio::fs::set_permissions(&backup, perms).await;
+        }
+    }
+    Ok(())
 }
 
 /// Завершает вход и сохраняет токены под указанным локальным ID аккаунта.
@@ -812,44 +837,73 @@ pub async fn finish_login(
     let minecraft = minecraft_token(&xsts.value).await?;
     ensure_entitlement(&minecraft.access_token).await?;
     let profile = profile(&minecraft.access_token).await?;
+    let mc_ttl = minecraft
+        .expires_in
+        .unwrap_or(oauth.value.expires_in)
+        .min(oauth.value.expires_in);
 
     store.accounts.insert(
         account_id.to_string(),
         StoredCredentials {
             access_token: minecraft.access_token,
             refresh_token: oauth.value.refresh_token,
-            expires_at: oauth.date + Duration::seconds(oauth.value.expires_in as i64),
+            expires_at: sisu.date + Duration::seconds(mc_ttl as i64),
             xuid: xuid_of(&xsts.value),
         },
     );
 
-    write_locked(&file, &store).await?;
+    save_auth_store(&file, &store).await?;
     Ok(profile)
 }
 
-async fn refresh_account(store: &mut AuthStore, account_id: &str) -> AppResult<()> {
-    let existing = store
-        .accounts
-        .get(account_id)
-        .cloned()
-        .ok_or_else(|| AppError::Custom(SESSION_EXPIRED.into()))?;
+async fn refresh_account(store: &mut AuthStore, account_id: &str) -> (bool, AppResult<()>) {
+    let existing = match store.accounts.get(account_id).cloned() {
+        Some(creds) => creds,
+        None => return (false, Err(AppError::Custom(SESSION_EXPIRED.into()))),
+    };
 
-    let (device, _) = ensure_device(store).await?;
-    let oauth = oauth_refresh(&existing.refresh_token).await?;
-    let sisu = sisu_authorize(None, &oauth.value.access_token, &device, oauth.date).await?;
-    let xsts = xsts_authorize(sisu.value, &device, sisu.date).await?;
-    let minecraft = minecraft_token(&xsts.value).await?;
+    let (device, _) = match ensure_device(store).await {
+        Ok(res) => res,
+        Err(err) => return (false, Err(err)),
+    };
+    let oauth = match oauth_refresh(&existing.refresh_token).await {
+        Ok(res) => res,
+        Err(err) => return (false, Err(err)),
+    };
+
+    // Сразу фиксируем ротированный refresh_token: если следующий шаг Xbox/MC
+    // оборвётся по сети, не потеряем новую пару токенов.
+    let mut rotated = existing;
+    rotated.refresh_token = oauth.value.refresh_token.clone();
+    store.accounts.insert(account_id.to_string(), rotated);
+
+    let sisu = match sisu_authorize(None, &oauth.value.access_token, &device, oauth.date).await {
+        Ok(res) => res,
+        Err(err) => return (true, Err(err)),
+    };
+    let xsts = match xsts_authorize(sisu.value, &device, sisu.date).await {
+        Ok(res) => res,
+        Err(err) => return (true, Err(err)),
+    };
+    let minecraft = match minecraft_token(&xsts.value).await {
+        Ok(res) => res,
+        Err(err) => return (true, Err(err)),
+    };
+    let mc_ttl = minecraft
+        .expires_in
+        .unwrap_or(oauth.value.expires_in)
+        .min(oauth.value.expires_in);
 
     store.accounts.insert(
         account_id.to_string(),
         StoredCredentials {
             access_token: minecraft.access_token,
             refresh_token: oauth.value.refresh_token,
-            expires_at: oauth.date + Duration::seconds(oauth.value.expires_in as i64),
+            expires_at: sisu.date + Duration::seconds(mc_ttl as i64),
             xuid: xuid_of(&xsts.value),
         },
     );
-    Ok(())
+    (true, Ok(()))
 }
 
 /// Возвращает действующий токен Minecraft, обновляя его при необходимости.
@@ -871,22 +925,27 @@ pub async fn launch_credentials(
         .ok_or_else(|| AppError::Custom(SESSION_EXPIRED.into()))?;
 
     if expired {
-        if let Err(err) = refresh_account(&mut store, account_id).await {
-            let message = err.to_string();
-            if message.contains("Сессия Microsoft истекла") {
-                store.accounts.remove(account_id);
-                write_locked(&file, &store).await?;
-                return Err(err);
+        let (rotated_dirty, outcome) = refresh_account(&mut store, account_id).await;
+        match outcome {
+            Ok(()) => save_auth_store(&file, &store).await?,
+            Err(err) => {
+                let message = err.to_string();
+                if message.contains("Сессия Microsoft истекла") {
+                    store.accounts.remove(account_id);
+                    save_auth_store(&file, &store).await?;
+                    return Err(err);
+                }
+                if rotated_dirty {
+                    let _ = save_auth_store(&file, &store).await;
+                }
+                // Сеть недоступна — пробуем запустить со старым токеном: иногда
+                // он ещё принимается, а разлогинивать из-за обрыва нельзя.
+                if !message.contains("Нет связи с Microsoft")
+                    && !message.contains("Ошибка запроса к Microsoft")
+                {
+                    return Err(err);
+                }
             }
-            // Сеть недоступна — пробуем запустить со старым токеном: иногда
-            // он ещё принимается, а разлогинивать из-за обрыва нельзя.
-            if !message.contains("Нет связи с Microsoft")
-                && !message.contains("Ошибка запроса к Microsoft")
-            {
-                return Err(err);
-            }
-        } else {
-            write_locked(&file, &store).await?;
         }
     }
 

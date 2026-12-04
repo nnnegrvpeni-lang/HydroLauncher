@@ -45,6 +45,7 @@ struct LoaderProfileJson {
     #[serde(default)]
     libraries: Vec<Library>,
     arguments: Option<VersionArguments>,
+    minecraft_arguments: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,6 +75,7 @@ fn emit_progress(app: &AppHandle, instance_id: &str, message: &str, current: u64
             percent,
         },
     );
+    crate::services::jobs::progress(percent, message);
 }
 
 pub async fn list_supported_mc_versions(loader: ModLoaderKind) -> AppResult<Vec<String>> {
@@ -124,16 +126,7 @@ pub async fn list_supported_mc_versions(loader: ModLoaderKind) -> AppResult<Vec<
             let mut seen = std::collections::HashSet::new();
             let mut versions = Vec::new();
             for v in data.versions {
-                let parts: Vec<&str> = v.split('.').collect();
-                if parts.len() >= 3
-                    && parts[0].chars().all(|c| c.is_ascii_digit())
-                    && parts[1].chars().all(|c| c.is_ascii_digit())
-                {
-                    let mc = if parts[1] == "0" {
-                        format!("1.{}", parts[0])
-                    } else {
-                        format!("1.{}.{}", parts[0], parts[1])
-                    };
+                if let Some(mc) = mc_version_from_neoforge(&v) {
                     if seen.insert(mc.clone()) {
                         versions.push(mc);
                     }
@@ -287,11 +280,14 @@ async fn install_fabric_or_quilt(
     let profile_path = paths
         .version_dir(data_dir, &profile_id)
         .join(format!("{profile_id}.json"));
+    let _guard =
+        crate::storage::json_store::lock_key(&format!("loader-install:{profile_id}")).await;
 
     let profile: LoaderProfileJson = if let Some(cached) = read_loader_profile(&profile_path).await
     {
         cached
     } else {
+        crate::services::jobs::checkpoint().await?;
         let url = format!("{meta_base}/versions/loader/{mc_ver}/{loader_ver}/profile/json");
         let resp = client
             .get(&url)
@@ -300,23 +296,37 @@ async fn install_fabric_or_quilt(
             .await?
             .error_for_status()?;
         let bytes = resp.bytes().await?;
-        // Разбираем до записи: иначе оборванный ответ останется на диске и
-        // профиль будет «битым» навсегда.
+        // Разбираем до записи и пишем атомарно через временный файл.
         let parsed: LoaderProfileJson = serde_json::from_slice(&bytes)?;
         if let Some(parent) = profile_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&profile_path, &bytes).await?;
+        let tmp_path = crate::services::downloader::temp_path_for(&profile_path);
+        tokio::fs::write(&tmp_path, &bytes).await?;
+        if tokio::fs::rename(&tmp_path, &profile_path).await.is_err() {
+            let _ = tokio::fs::remove_file(&profile_path).await;
+            tokio::fs::rename(&tmp_path, &profile_path).await?;
+        }
         parsed
     };
 
     let libs_dir = paths.libraries_dir(data_dir);
-    let total = profile.libraries.len() as u64;
+    let allowed_libs: Vec<&Library> = profile
+        .libraries
+        .iter()
+        .filter(|lib| crate::services::java_rules::library_allows(lib))
+        .collect();
+    let total = allowed_libs.len() as u64;
     let mut downloaded_any = false;
-    for (idx, lib) in profile.libraries.iter().enumerate() {
+    for (idx, lib) in allowed_libs.iter().enumerate() {
+        crate::services::jobs::checkpoint().await?;
         let rel = maven_artifact_path(&lib.name);
         let dest = libs_dir.join(&rel);
-        if !dest.exists() {
+        let needs_download = match tokio::fs::metadata(&dest).await {
+            Ok(meta) => meta.len() == 0,
+            Err(_) => true,
+        };
+        if needs_download {
             downloaded_any = true;
             let base = lib.url.as_deref().unwrap_or(MAVEN_CENTRAL_URL);
             let url = format!("{}{}", base.trim_end_matches('/'), format!("/{rel}"));
@@ -366,9 +376,10 @@ async fn install_forge(
             .ok_or_else(|| AppError::NotFound(format!("Forge не найден для Minecraft {mc_ver}")))?
     };
 
-    let version_id = format!("{mc_ver}-forge-{forge_ver}");
+    let (forge_full_ver, version_id) =
+        resolve_forge_coordinates(&client, mc_ver, &forge_ver).await?;
     let installer_url = format!(
-        "{FORGE_MAVEN_BASE_URL}/net/minecraftforge/forge/{mc_ver}-{forge_ver}/forge-{mc_ver}-{forge_ver}-installer.jar"
+        "{FORGE_MAVEN_BASE_URL}/net/minecraftforge/forge/{forge_full_ver}/forge-{forge_full_ver}-installer.jar"
     );
     let (profile, installed) = ensure_loader_profile(
         app,
@@ -377,8 +388,9 @@ async fn install_forge(
         &instance.id,
         java_exec,
         &version_id,
+        Some(&format!("{mc_ver}-forge{mc_ver}-{forge_ver}")),
         &installer_url,
-        &format!("forge-{mc_ver}-{forge_ver}-installer.jar"),
+        &format!("forge-{forge_full_ver}-installer.jar"),
         "Forge",
     )
     .await?;
@@ -434,6 +446,7 @@ async fn install_neoforge(
         &instance.id,
         java_exec,
         &version_id,
+        None,
         &installer_url,
         &format!("neoforge-{nf_ver}-installer.jar"),
         "NeoForge",
@@ -446,9 +459,43 @@ async fn install_neoforge(
     Ok(())
 }
 
+fn mc_version_from_neoforge(nf_ver: &str) -> Option<String> {
+    let parts: Vec<&str> = nf_ver.split('.').collect();
+    if parts.len() < 3
+        || !parts[0].chars().all(|c| c.is_ascii_digit())
+        || !parts[1].chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+    let major: u32 = parts[0].parse().ok()?;
+    if major == 47 {
+        return Some("1.20.1".to_string());
+    }
+    if major >= 26 {
+        return Some(if parts[1] == "0" {
+            parts[0].to_string()
+        } else {
+            format!("{}.{}", parts[0], parts[1])
+        });
+    }
+    Some(if parts[1] == "0" {
+        format!("1.{}", parts[0])
+    } else {
+        format!("1.{}.{}", parts[0], parts[1])
+    })
+}
+
 fn neoforge_prefix_for_mc(mc_ver: &str) -> Option<String> {
+    if mc_ver == "1.20.1" {
+        return Some("47.1.".to_string());
+    }
     let parts: Vec<&str> = mc_ver.split('.').collect();
-    if parts.len() >= 2 && parts[0] == "1" {
+    let first: u32 = parts.first()?.parse().ok()?;
+    if first >= 26 {
+        let minor = parts.get(1).copied().unwrap_or("0");
+        return Some(format!("{first}.{minor}."));
+    }
+    if parts.len() >= 2 && first == 1 {
         let minor = parts[1];
         let patch = parts.get(2).copied().unwrap_or("0");
         Some(format!("{minor}.{patch}."))
@@ -457,11 +504,61 @@ fn neoforge_prefix_for_mc(mc_ver: &str) -> Option<String> {
     }
 }
 
+async fn resolve_forge_coordinates(
+    client: &reqwest::Client,
+    mc_ver: &str,
+    forge_ver: &str,
+) -> AppResult<(String, String)> {
+    let trimmed = forge_ver.trim();
+    if trimmed.starts_with(&format!("{mc_ver}-")) {
+        let short = trimmed
+            .strip_prefix(&format!("{mc_ver}-"))
+            .unwrap_or(trimmed);
+        return Ok((trimmed.to_string(), format!("{mc_ver}-forge-{short}")));
+    }
+    let primary = format!("{mc_ver}-{trimmed}");
+    let legacy_candidate = format!("{mc_ver}-{trimmed}-{mc_ver}");
+    let xml_url = format!("{FORGE_MAVEN_BASE_URL}/net/minecraftforge/forge/maven-metadata.xml");
+    if let Ok(resp) = client
+        .get(&xml_url)
+        .header("User-Agent", crate::services::downloader::USER_AGENT)
+        .send()
+        .await
+    {
+        if let Ok(xml) = resp.text().await {
+            if xml.contains(&format!("<version>{legacy_candidate}</version>"))
+                && !xml.contains(&format!("<version>{primary}</version>"))
+            {
+                return Ok((legacy_candidate, format!("{mc_ver}-forge-{trimmed}")));
+            }
+        }
+    }
+    Ok((primary, format!("{mc_ver}-forge-{trimmed}")))
+}
+
 /// Читает профиль загрузчика, если он есть и корректен. Битый файл от
 /// оборванной установки считается отсутствующим.
 async fn read_loader_profile(path: &Path) -> Option<LoaderProfileJson> {
     let bytes = tokio::fs::read(path).await.ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+fn loader_profile_complete(paths: &AppPaths, data_dir: &Path, profile: &LoaderProfileJson) -> bool {
+    let libs_dir = paths.libraries_dir(data_dir);
+    profile
+        .libraries
+        .iter()
+        .filter(|lib| crate::services::java_rules::library_allows(lib))
+        .all(|lib| {
+            let rel = lib
+                .downloads
+                .as_ref()
+                .and_then(|d| d.artifact.as_ref())
+                .and_then(|a| a.path.as_deref())
+                .map(str::to_string)
+                .unwrap_or_else(|| maven_artifact_path(&lib.name));
+            libs_dir.join(rel).is_file()
+        })
 }
 
 /// Готовит профиль Forge/NeoForge ровно один раз на версию. Замок не даёт
@@ -475,6 +572,7 @@ async fn ensure_loader_profile(
     instance_id: &str,
     java_exec: &str,
     version_id: &str,
+    alt_version_id: Option<&str>,
     installer_url: &str,
     installer_name: &str,
     label: &str,
@@ -482,11 +580,17 @@ async fn ensure_loader_profile(
     let profile_path = paths
         .version_dir(data_dir, version_id)
         .join(format!("{version_id}.json"));
+    let alt_profile_path =
+        alt_version_id.map(|alt| paths.version_dir(data_dir, alt).join(format!("{alt}.json")));
     let _guard =
         crate::storage::json_store::lock_key(&format!("loader-install:{version_id}")).await;
 
-    if let Some(profile) = read_loader_profile(&profile_path).await {
-        return Ok((profile, false));
+    for candidate in [&profile_path].into_iter().chain(alt_profile_path.iter()) {
+        if let Some(profile) = read_loader_profile(candidate).await {
+            if loader_profile_complete(paths, data_dir, &profile) {
+                return Ok((profile, false));
+            }
+        }
     }
     if profile_path.exists() {
         let _ = tokio::fs::remove_file(&profile_path).await;
@@ -503,12 +607,15 @@ async fn ensure_loader_profile(
     )
     .await?;
 
-    let profile = read_loader_profile(&profile_path).await.ok_or_else(|| {
-        AppError::NotFound(format!(
-            "Установщик {label} не создал профиль {version_id}.json"
-        ))
-    })?;
-    Ok((profile, true))
+    for candidate in [&profile_path].into_iter().chain(alt_profile_path.iter()) {
+        if let Some(profile) = read_loader_profile(candidate).await {
+            return Ok((profile, true));
+        }
+    }
+
+    Err(AppError::NotFound(format!(
+        "Установщик {label} не создал профиль {version_id}.json"
+    )))
 }
 
 async fn run_installer(
@@ -556,31 +663,60 @@ async fn run_installer(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
     crate::services::process_ext::hide_console(&mut installer);
-    let child = installer
+    let mut child = installer
         .spawn()
         .map_err(|e| AppError::Process(format!("Не удалось запустить установщик {label}: {e}")))?;
 
-    // Долгая установка не должна висеть вечно: по таймауту процесс снимается,
-    // а запуск получает понятную ошибку вместо бесконечной «подготовки».
-    let output = tokio::time::timeout(INSTALLER_TIMEOUT, child.wait_with_output())
-        .await
-        .map_err(|_| {
-            AppError::Process(format!(
-                "Установка {label} заняла больше {} минут и была прервана",
-                INSTALLER_TIMEOUT.as_secs() / 60
-            ))
-        })?
-        .map_err(|e| AppError::Process(format!("Не удалось дождаться установщика {label}: {e}")))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    let out_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(mut s) = stdout {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
+    let err_task = tokio::spawn(async move {
+        use tokio::io::AsyncReadExt;
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = s.read_to_end(&mut buf).await;
+        }
+        String::from_utf8_lossy(&buf).into_owned()
+    });
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let details = if !stderr.trim().is_empty() {
-            stderr.trim().to_string()
-        } else if !stdout.trim().is_empty() {
-            stdout.trim().to_string()
+    // Периодически проверяем отмену/паузу и таймаут, чтобы установщик не
+    // зависал на 15 минут без реакции на кнопку отмены.
+    let deadline = tokio::time::Instant::now() + INSTALLER_TIMEOUT;
+    let status = loop {
+        crate::services::jobs::checkpoint().await?;
+        tokio::select! {
+            res = child.wait() => {
+                break res.map_err(|e| AppError::Process(format!("Не удалось дождаться установщика {label}: {e}")))?;
+            }
+            _ = tokio::time::sleep(Duration::from_millis(250)) => {
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = child.kill().await;
+                    return Err(AppError::Process(format!(
+                        "Установка {label} заняла больше {} минут и была прервана",
+                        INSTALLER_TIMEOUT.as_secs() / 60
+                    )));
+                }
+            }
+        }
+    };
+
+    let stdout_text = out_task.await.unwrap_or_default();
+    let stderr_text = err_task.await.unwrap_or_default();
+
+    if !status.success() {
+        let details = if !stderr_text.trim().is_empty() {
+            stderr_text.trim().to_string()
+        } else if !stdout_text.trim().is_empty() {
+            stdout_text.trim().to_string()
         } else {
-            format!("код выхода {:?}", output.status.code())
+            format!("код выхода {:?}", status.code())
         };
         return Err(AppError::Process(format!(
             "Установка {label} завершилась с ошибкой: {details}"
@@ -590,12 +726,32 @@ async fn run_installer(
     Ok(())
 }
 
+fn library_group_artifact(coords: &str) -> Option<(&str, &str)> {
+    let mut parts = coords.split(':');
+    Some((parts.next()?, parts.next()?))
+}
+
 fn merge_loader_profile(details: &mut VersionDetails, profile: LoaderProfileJson) {
     details.main_class = profile.main_class;
-    // Библиотеки загрузчика идут первыми в classpath, чтобы ASM/Mixin не конфликтовали
+    // Библиотеки загрузчика идут первыми в classpath и заменяют дубликаты
+    // по `group:artifact`, чтобы ASM/Mixin не конфликтовали.
+    let loader_keys: std::collections::HashSet<(String, String)> = profile
+        .libraries
+        .iter()
+        .filter_map(|l| library_group_artifact(&l.name))
+        .map(|(g, a)| (g.to_string(), a.to_string()))
+        .collect();
     let mut merged_libs = profile.libraries;
-    merged_libs.extend(details.libraries.drain(..));
+    merged_libs.extend(details.libraries.drain(..).filter(|lib| {
+        library_group_artifact(&lib.name)
+            .map(|(g, a)| !loader_keys.contains(&(g.to_string(), a.to_string())))
+            .unwrap_or(true)
+    }));
     details.libraries = merged_libs;
+
+    if let Some(legacy_args) = profile.minecraft_arguments {
+        details.minecraft_arguments = Some(legacy_args);
+    }
 
     if let Some(loader_args) = profile.arguments {
         let base = details.arguments.get_or_insert(VersionArguments {
@@ -604,5 +760,61 @@ fn merge_loader_profile(details: &mut VersionDetails, profile: LoaderProfileJson
         });
         base.jvm.extend(loader_args.jvm);
         base.game.extend(loader_args.game);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_neoforge_and_minecraft_versions_including_26_and_47() {
+        assert_eq!(neoforge_prefix_for_mc("1.20.1"), Some("47.1.".into()));
+        assert_eq!(neoforge_prefix_for_mc("1.21.1"), Some("21.1.".into()));
+        assert_eq!(neoforge_prefix_for_mc("26.1"), Some("26.1.".into()));
+
+        assert_eq!(mc_version_from_neoforge("47.1.106"), Some("1.20.1".into()));
+        assert_eq!(mc_version_from_neoforge("21.1.77"), Some("1.21.1".into()));
+        assert_eq!(mc_version_from_neoforge("26.1.0"), Some("26.1".into()));
+    }
+
+    #[test]
+    fn merge_loader_profile_preserves_legacy_args_and_deduplicates_libraries() {
+        let mut details: VersionDetails = serde_json::from_value(serde_json::json!({
+            "id": "1.12.2",
+            "type": "release",
+            "mainClass": "net.minecraft.client.main.Main",
+            "assetIndex": { "id": "1.12", "sha1": "0", "size": 1, "url": "https://example.invalid/a.json" },
+            "assets": "1.12",
+            "downloads": { "client": { "sha1": "0", "size": 1, "url": "https://example.invalid/c.jar" } },
+            "libraries": [
+                { "name": "org.ow2.asm:asm:5.2" },
+                { "name": "com.mojang:text2speech:1.10.3" }
+            ],
+            "minecraftArguments": "--username ${auth_player_name}"
+        }))
+        .unwrap();
+
+        let profile = LoaderProfileJson {
+            main_class: "net.minecraft.launchwrapper.Launch".into(),
+            libraries: vec![serde_json::from_value(serde_json::json!({
+                "name": "org.ow2.asm:asm:9.6"
+            }))
+            .unwrap()],
+            arguments: None,
+            minecraft_arguments: Some(
+                "--username ${auth_player_name} --tweakClass net.minecraftforge.fml.common.launcher.FMLTweaker".into(),
+            ),
+        };
+
+        merge_loader_profile(&mut details, profile);
+        assert!(details.arguments.is_none());
+        assert!(details
+            .minecraft_arguments
+            .as_deref()
+            .unwrap()
+            .contains("FMLTweaker"));
+        assert_eq!(details.libraries.len(), 2);
+        assert_eq!(details.libraries[0].name, "org.ow2.asm:asm:9.6");
     }
 }

@@ -133,7 +133,7 @@ export const useInstancesStore = create<InstancesState>((set, get) => ({
 
   handleState: (state) => {
     const running = new Map(get().running);
-    if (state.state === 'exited' || state.state === 'crashed') {
+    if (state.state === 'idle' || state.state === 'exited' || state.state === 'crashed') {
       running.delete(state.instanceId);
     } else {
       running.set(state.instanceId, state.state);

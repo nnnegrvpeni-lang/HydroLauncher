@@ -75,7 +75,10 @@ where
                 Err(err) => return recover_from_backup(path, err).await,
             }
         }
-        return Ok(T::default());
+        match serde_json::from_slice::<T>(b"") {
+            Ok(value) => return Ok(value),
+            Err(empty_err) => return recover_from_backup(path, empty_err).await,
+        }
     }
 
     // Основной файл пропал между переименованиями — поднимаем резервную копию.

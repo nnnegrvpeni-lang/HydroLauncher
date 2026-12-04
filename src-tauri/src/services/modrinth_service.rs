@@ -396,7 +396,7 @@ async fn install_mod_inner(
     visited.insert(project_id.to_string());
     let client = crate::services::downloader::build_client()?;
     let project_url = format!("{MODRINTH_API_BASE_URL}/project/{project_id}");
-    let project_info: ApiProjectDetails = client
+    let project_details: ApiProjectDetails = client
         .get(&project_url)
         .header("User-Agent", crate::services::downloader::USER_AGENT)
         .send()
@@ -404,8 +404,10 @@ async fn install_mod_inner(
         .error_for_status()?
         .json()
         .await?;
+    let canonical_project_id = project_details.id.clone();
+    visited.insert(canonical_project_id.clone());
 
-    let is_mod = project_info.project_type == "mod";
+    let is_mod = project_details.project_type == "mod";
     let loader = if is_mod {
         Some(loader_slug(instance.loader).ok_or_else(|| {
             AppError::Validation(
@@ -490,7 +492,7 @@ async fn install_mod_inner(
         .and_then(|n| n.to_str())
         .ok_or_else(|| AppError::Validation("Некорректное имя файла".into()))?;
 
-    let kind = match project_info.project_type.as_str() {
+    let kind = match project_details.project_type.as_str() {
         "shader" => "shader",
         "resourcepack" => "resourcepack",
         _ => "mod",
@@ -511,17 +513,20 @@ async fn install_mod_inner(
     downloader::download_file(&client, &file.url, &dest, sha1).await?;
     crate::services::jobs::progress(75.0, "Сохранение списка модов…");
 
-    // Подтягиваем чистое название и иконку проекта с Modrinth
-    let project_info = get_project(project_id).await.ok();
+    // Название и иконку можно подтянуть мягко: сам проект уже есть в project_details.
+    let project_summary = get_project(&canonical_project_id).await.ok();
 
     let entry = ModMetaEntry {
         file_name: safe_name.to_string(),
-        project_id: project_id.to_string(),
-        title: project_info
+        project_id: canonical_project_id.clone(),
+        title: project_summary
             .as_ref()
             .map(|p| p.title.clone())
+            .or_else(|| Some(project_details.title.clone()))
             .or_else(|| chosen.name.clone()),
-        icon_url: project_info.and_then(|p| p.icon_url),
+        icon_url: project_summary
+            .and_then(|p| p.icon_url)
+            .or(project_details.icon_url),
         version_id: chosen.id.clone(),
         version_number: chosen.version_number.clone(),
         sha1: sha1.map(str::to_string),
@@ -545,11 +550,15 @@ async fn install_mod_inner(
             data_dir,
             &instance.id,
             &meta_list,
-            project_id,
+            &canonical_project_id,
             safe_name,
         )
         .await;
-        meta_list.retain(|m| m.project_id != project_id && m.file_name != safe_name);
+        meta_list.retain(|m| {
+            m.project_id != canonical_project_id
+                && m.project_id != project_id
+                && m.file_name != safe_name
+        });
         meta_list.push(entry.clone());
         crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
         meta_list
@@ -565,7 +574,7 @@ async fn install_mod_inner(
                 if visited.contains(dep_pid) || meta_list.iter().any(|m| m.project_id == dep_pid) {
                     continue;
                 }
-                let _ = Box::pin(install_mod_inner(
+                Box::pin(install_mod_inner(
                     paths,
                     data_dir,
                     instance,
@@ -573,7 +582,7 @@ async fn install_mod_inner(
                     dep.version_id.as_deref(),
                     visited,
                 ))
-                .await;
+                .await?;
             }
         }
     }
@@ -607,14 +616,26 @@ async fn remove_previous_mod_files(
         .iter()
         .filter(|m| m.project_id == project_id && m.file_name != keep_name)
     {
+        let Ok(clean_old) = crate::storage::paths::validate_single_segment(&old.file_name, "bad")
+        else {
+            continue;
+        };
+        let base = clean_old.strip_suffix(".disabled").unwrap_or(&clean_old);
         for dir in [
             paths.instance_mods_dir(data_dir, instance_id),
+            paths.instance_horizon_mods_dir(data_dir, instance_id),
+            paths.instance_horizon_native_mods_dir(data_dir, instance_id),
             paths.instance_shaderpacks_dir(data_dir, instance_id),
             paths.instance_resourcepacks_dir(data_dir, instance_id),
         ] {
-            let old_path = dir.join(&old.file_name);
-            if old_path.exists() {
-                let _ = tokio::fs::remove_file(old_path).await;
+            for candidate in [base.to_string(), format!("{base}.disabled")] {
+                if candidate == keep_name {
+                    continue;
+                }
+                let old_path = dir.join(&candidate);
+                if old_path.is_file() {
+                    let _ = tokio::fs::remove_file(old_path).await;
+                }
             }
         }
     }
@@ -769,12 +790,11 @@ pub async fn list_installed_mods(
                     }
                 }
 
-                let mut changed = false;
+                let mut updates_to_apply: Vec<ModMetaEntry> = Vec::new();
                 for (file_name, hash) in &missing_hashes {
                     if let Some(ver) = map.get(hash) {
                         let proj = projects_map.get(&ver.project_id);
-                        meta_list.retain(|m| &m.file_name != file_name);
-                        meta_list.push(ModMetaEntry {
+                        updates_to_apply.push(ModMetaEntry {
                             file_name: file_name.clone(),
                             project_id: ver.project_id.clone(),
                             title: proj.map(|p| p.title.clone()).or_else(|| ver.name.clone()),
@@ -785,13 +805,22 @@ pub async fn list_installed_mods(
                             version_number: ver.version_number.clone(),
                             sha1: Some(hash.clone()),
                         });
-                        changed = true;
                     }
                 }
 
-                if changed {
-                    let _ =
-                        crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await;
+                if !updates_to_apply.is_empty() {
+                    let _guard = crate::storage::json_store::lock_file(&meta_path).await;
+                    let mut latest_meta: Vec<ModMetaEntry> =
+                        crate::storage::json_store::read_json_or_default(&meta_path)
+                            .await
+                            .unwrap_or_default();
+                    for entry in &updates_to_apply {
+                        latest_meta.retain(|m| m.file_name != entry.file_name);
+                        latest_meta.push(entry.clone());
+                    }
+                    let _ = crate::storage::json_store::write_json_atomic(&meta_path, &latest_meta)
+                        .await;
+                    meta_list = latest_meta;
                 }
             }
         }
@@ -878,12 +907,18 @@ pub async fn toggle_installed_mod(
     for dir in [
         paths.instance_mods_dir(data_dir, instance_id),
         paths.instance_horizon_mods_dir(data_dir, instance_id),
+        paths.instance_horizon_native_mods_dir(data_dir, instance_id),
         paths.instance_shaderpacks_dir(data_dir, instance_id),
         paths.instance_resourcepacks_dir(data_dir, instance_id),
     ] {
         let src = dir.join(&safe_file_name);
         if src.exists() {
             let dst = dir.join(&new_name);
+            if tokio::fs::try_exists(&dst).await? {
+                return Err(AppError::Validation(format!(
+                    "Файл {new_name} уже существует"
+                )));
+            }
             tokio::fs::rename(&src, &dst).await?;
             renamed = true;
             break;
@@ -960,6 +995,9 @@ pub async fn check_mod_updates(
     data_dir: &Path,
     instance: &Instance,
 ) -> AppResult<Vec<ModUpdateInfo>> {
+    if instance.engine == crate::models::instance::EngineKind::Horizon {
+        return Ok(Vec::new());
+    }
     let installed = list_installed_mods(paths, data_dir, &instance.id).await?;
     let channel = crate::services::settings_service::load_or_init_settings(paths)
         .await
@@ -971,6 +1009,15 @@ pub async fn check_mod_updates(
     let mut updates = Vec::new();
 
     for mod_item in installed {
+        if mod_item.file_name.ends_with(".hmod")
+            || mod_item.file_name.ends_with(".hmod.disabled")
+            || mod_item.file_name.ends_with(".hnmod")
+            || mod_item.file_name.ends_with(".hnmod.disabled")
+            || mod_item.file_name.ends_with(".hshader")
+            || mod_item.file_name.ends_with(".hshader.disabled")
+        {
+            continue;
+        }
         let (Some(pid), Some(cur_vid)) = (mod_item.project_id, mod_item.version_id) else {
             continue;
         };
@@ -988,9 +1035,12 @@ pub async fn check_mod_updates(
         };
 
         let url = format!("{MODRINTH_API_BASE_URL}/project/{pid}/version");
+        let is_mod_kind = mod_item.kind == "mod";
         let mut query: Vec<(&str, String)> = vec![("game_versions", versions_json.clone())];
-        if let Some(l) = loader {
-            query.push(("loaders", serde_json::to_string(&[l])?));
+        if is_mod_kind {
+            if let Some(l) = loader {
+                query.push(("loaders", serde_json::to_string(&[l])?));
+            }
         }
 
         if let Ok(resp) = client
@@ -1000,7 +1050,19 @@ pub async fn check_mod_updates(
             .send()
             .await
         {
-            if let Ok(list) = resp.json::<Vec<ApiVersion>>().await {
+            if let Ok(mut list) = resp.json::<Vec<ApiVersion>>().await {
+                if list.is_empty() && !is_mod_kind {
+                    if let Ok(fb) = client
+                        .get(&url)
+                        .header("User-Agent", crate::services::downloader::USER_AGENT)
+                        .send()
+                        .await
+                    {
+                        if let Ok(fb_list) = fb.json::<Vec<ApiVersion>>().await {
+                            list = fb_list;
+                        }
+                    }
+                }
                 // Канал отсекает бета- и альфа-версии до выбора «последней».
                 let latest = list
                     .into_iter()
@@ -1161,11 +1223,12 @@ async fn install_mrpack_from_bytes(
         (ModLoaderKind::Vanilla, None)
     };
 
-    let instance_name = custom_name
+    let raw_name = custom_name
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .unwrap_or(&index.name)
-        .to_string();
+        .unwrap_or(&index.name);
+    let instance_name =
+        crate::services::instance_archive_service::unique_name(paths, data_dir, raw_name).await?;
 
     let instance = crate::services::instance_service::create_instance(
         paths,
@@ -1312,7 +1375,7 @@ pub async fn export_instance_mrpack(
             }
             let archive_path = format!("mods/{name}");
             let resolved = if is_jar {
-                resolve_mrpack_file(&client, &meta_list, &name).await
+                resolve_mrpack_file(&client, &meta_list, &name, &entry.path()).await
             } else {
                 None
             };
@@ -1355,9 +1418,15 @@ pub async fn export_instance_mrpack(
     let index_bytes = serde_json::to_vec_pretty(&index)?;
 
     let target_owned = target.to_path_buf();
-    tokio::task::spawn_blocking(move || write_mrpack(&target_owned, &index_bytes, &overrides))
-        .await
-        .map_err(|e| AppError::Process(format!("Не удалось собрать .mrpack: {e}")))??;
+    if let Err(err) =
+        tokio::task::spawn_blocking(move || write_mrpack(&target_owned, &index_bytes, &overrides))
+            .await
+            .map_err(|e| AppError::Process(format!("Не удалось собрать .mrpack: {e}")))
+            .and_then(|inner| inner)
+    {
+        let _ = tokio::fs::remove_file(target).await;
+        return Err(err);
+    }
 
     let size_bytes = tokio::fs::metadata(target).await?.len();
     Ok(ExportedMrpack {
@@ -1426,13 +1495,20 @@ fn mrpack_dependencies(instance: &Instance) -> serde_json::Value {
     serde_json::Value::Object(deps)
 }
 
-/// Ищет файл версии на Modrinth, чтобы сохранить прямую ссылку и хеши.
+/// Ищет файл версии на Modrinth, проверяя реальный SHA-1 на диске.
 async fn resolve_mrpack_file(
     client: &reqwest::Client,
     meta_list: &[ModMetaEntry],
     file_name: &str,
+    file_path: &Path,
 ) -> Option<(String, serde_json::Value)> {
     let meta = meta_list.iter().find(|m| m.file_name == file_name)?;
+    if let Some(expected) = meta.sha1.as_deref() {
+        let actual = compute_sha1_hex(file_path).await?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return None;
+        }
+    }
     let url = format!("{MODRINTH_API_BASE_URL}/version/{}", meta.version_id);
     let response = client
         .get(&url)
