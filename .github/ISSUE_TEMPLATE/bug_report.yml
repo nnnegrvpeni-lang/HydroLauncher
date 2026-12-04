@@ -16,7 +16,7 @@ body:
     attributes:
       label: Launcher Version
       description: Found in Settings → About
-      placeholder: "0.2.7"
+      placeholder: "0.2.8"
     validations:
       required: true
 

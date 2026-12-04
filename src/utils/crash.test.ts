@@ -36,10 +36,14 @@ describe('formatCrashReport', () => {
   it('includes the instance, exit code and log tail', () => {
     const report = formatCrashReport(instance, crash, [log('Exception in server tick loop')]);
 
-    expect(report).toContain('Сборка: Survival');
+    expect(report).toContain('Instance: Survival');
     expect(report).toContain('Minecraft 1.21.4');
+
+    const ruReport = formatCrashReport(instance, crash, [log('Exception in server tick loop')], 'ru');
+    expect(ruReport).toContain('Сборка: Survival');
+    expect(ruReport).toContain('Код завершения: -1073741819');
     expect(report).toContain('fabric 0.16.9');
-    expect(report).toContain('Код завершения: -1073741819');
+    expect(report).toContain('Exit code: -1073741819');
     expect(report).toContain('Exception in server tick loop');
   });
 
@@ -55,8 +59,13 @@ describe('formatCrashReport', () => {
   it('handles a missing instance and empty log', () => {
     const report = formatCrashReport(undefined, { ...crash, exitCode: null }, []);
 
-    expect(report).toContain('Сборка: inst-1');
-    expect(report).toContain('нет данных (процесс прерван)');
-    expect(report).toContain('(лог пуст)');
+    expect(report).toContain('Instance: inst-1');
+    expect(report).toContain('no data (process interrupted)');
+    expect(report).toContain('(log is empty)');
+
+    const ruReport = formatCrashReport(undefined, { ...crash, exitCode: null }, [], 'ru');
+    expect(ruReport).toContain('Сборка: inst-1');
+    expect(ruReport).toContain('нет данных (процесс прерван)');
+    expect(ruReport).toContain('(лог пуст)');
   });
 });

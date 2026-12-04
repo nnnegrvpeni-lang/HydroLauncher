@@ -294,7 +294,7 @@ function AppearanceGroup() {
         </div>
         <div className="inline-flex rounded-[7px] border border-line bg-bg-well p-0.5">
           {LANGUAGE_OPTIONS.map((option) => {
-            const active = (settings?.language ?? 'ru') === option.value;
+            const active = (settings?.language ?? 'en') === option.value;
             return (
               <button
                 key={option.value}

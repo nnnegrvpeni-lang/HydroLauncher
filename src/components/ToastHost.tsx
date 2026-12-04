@@ -33,7 +33,7 @@ export function ToastHost() {
   return (
     <div
       aria-live="polite"
-      className="pointer-events-none fixed top-[68px] right-5 z-50 flex w-[340px] max-w-[calc(100vw-2.5rem)] flex-col gap-2.5"
+      className="pointer-events-none fixed top-[118px] right-7 z-50 flex w-[340px] max-w-[calc(100vw-3.5rem)] flex-col gap-2.5 lg:right-10"
     >
       {progress && (
         <div className="pointer-events-auto hl-toast hl-toast-in rounded-[12px] px-3.5 py-3">

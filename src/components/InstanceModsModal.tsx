@@ -62,7 +62,7 @@ interface InstanceModsModalProps {
 
 
 
-function formatWorldDate(ms: number, language: 'ru' | 'en' = 'ru'): string {
+function formatWorldDate(ms: number, language: 'ru' | 'en' = 'en'): string {
   if (!ms) return '—';
   return new Date(ms).toLocaleDateString(language === 'en' ? 'en-US' : 'ru-RU', {
     day: '2-digit',

@@ -1,11 +1,10 @@
 [package]
 name = "hydro-launcher"
-version = "0.2.7"
+version = "0.2.8"
 description = "Clean, minimal Minecraft launcher supporting Java Edition and Horizon (Rust)"
 authors = ["HydroLauncher"]
 license = "GPL-3.0-only"
 edition = "2021"
-# С двумя бинарниками `cargo run` без этого флага не знает, что запускать.
 default-run = "hydro-launcher"
 
 [lib]
@@ -16,7 +15,6 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 name = "hydro-launcher"
 path = "src/main.rs"
 
-# Headless-режим для скриптов: та же папка данных, но без окна.
 [[bin]]
 name = "hydro-cli"
 path = "src/bin/hydro_cli.rs"

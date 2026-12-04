@@ -68,8 +68,8 @@ fn request_quit(app: &tauri::AppHandle) {
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
-    let open_item = MenuItem::with_id(app, "open", "Открыть HydroLauncher", true, None::<&str>)?;
-    let quit_item = MenuItem::with_id(app, "quit", "Выйти", true, None::<&str>)?;
+    let open_item = MenuItem::with_id(app, "open", "Open HydroLauncher", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::with_id("hydro-tray")

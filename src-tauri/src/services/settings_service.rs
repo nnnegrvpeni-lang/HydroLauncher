@@ -76,7 +76,7 @@ pub async fn load_or_init_settings(paths: &AppPaths) -> AppResult<AppSettings> {
         max_concurrent_downloads: DEFAULT_CONCURRENT_DOWNLOADS,
         close_on_launch: false,
         close_to_tray: false,
-        language: crate::models::settings::Language::Ru,
+        language: crate::models::settings::Language::En,
         auto_backup_worlds: false,
         backup_retention: 5,
         show_snapshots: false,

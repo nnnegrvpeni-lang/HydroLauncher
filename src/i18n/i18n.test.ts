@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { en } from './en';
+import { translate } from './index';
 import { translateIn } from './translate';
 
 describe('i18n', () => {
@@ -33,5 +34,9 @@ describe('i18n', () => {
     for (const phrase of ['Обзор', 'Сборки', 'Моды', 'Настройки', 'Язык интерфейса']) {
       expect(translateIn('en', phrase), phrase).not.toBe(phrase);
     }
+  });
+
+  it('defaults to English when settings are not loaded yet', () => {
+    expect(translate('Настройки')).toBe('Settings');
   });
 });

@@ -41,7 +41,7 @@ describe('mock API contract', () => {
     expect(toggledOn).toBe('sodium.jar');
 
     const upd = await mockInvoke<{ currentVersion: string }>('check_launcher_update');
-    expect(upd.currentVersion).toBe('0.2.7');
+    expect(upd.currentVersion).toBe('0.2.8');
 
     await expect(
       mockInvoke('rename_account', { accountId: 'acc-1', username: 'ab' }),

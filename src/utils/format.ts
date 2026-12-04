@@ -1,6 +1,6 @@
 import type { Language } from '../i18n/translate';
 
-export function formatPlayTime(seconds: number, language: Language = 'ru'): string {
+export function formatPlayTime(seconds: number, language: Language = 'en'): string {
   if (seconds < 60) {
     return language === 'en' ? `${seconds} s` : `${seconds} с`;
   }
@@ -18,7 +18,7 @@ export function formatMemory(mb: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${mb} MB`;
 }
 
-export function formatDate(iso: string | null, language: Language = 'ru'): string {
+export function formatDate(iso: string | null, language: Language = 'en'): string {
   if (!iso) return '—';
   const date = new Date(iso);
   return date.toLocaleString(language === 'en' ? 'en-US' : 'ru-RU', {
@@ -53,7 +53,7 @@ export function formatCompactNumber(num: number): string {
   return String(num);
 }
 
-export function formatBytes(bytes: number, language: Language = 'ru'): string {
+export function formatBytes(bytes: number, language: Language = 'en'): string {
   const units =
     language === 'en'
       ? { gb: 'GB', mb: 'MB', kb: 'KB' }

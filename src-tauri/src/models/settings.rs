@@ -11,16 +11,17 @@ pub enum ThemeMode {
     Dark,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
-    En,
-    #[serde(other)]
     Ru,
+    #[default]
+    #[serde(other)]
+    En,
 }
 
 fn default_language() -> Language {
-    Language::Ru
+    Language::En
 }
 
 fn default_backup_retention() -> usize {
@@ -70,6 +71,21 @@ mod tests {
         for version_type in ["release", "beta", "alpha"] {
             assert!(ReleaseChannel::Alpha.allows(version_type));
         }
+    }
+
+    #[test]
+    fn default_settings_use_english_language() {
+        let settings = super::AppSettings::default();
+        assert_eq!(settings.language, super::Language::En);
+
+        let parsed: super::AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(parsed.language, super::Language::En);
+
+        let unknown: super::AppSettings = serde_json::from_str(r#"{"language":"xx"}"#).unwrap();
+        assert_eq!(unknown.language, super::Language::En);
+
+        let russian: super::AppSettings = serde_json::from_str(r#"{"language":"ru"}"#).unwrap();
+        assert_eq!(russian.language, super::Language::Ru);
     }
 }
 

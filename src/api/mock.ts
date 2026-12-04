@@ -129,7 +129,7 @@ let settings: AppSettings = {
   maxConcurrentDownloads: 8,
   closeOnLaunch: false,
   closeToTray: false,
-  language: 'ru',
+  language: 'en',
   autoBackupWorlds: false,
   backupRetention: 5,
   showSnapshots: false,
@@ -863,8 +863,8 @@ export async function mockInvoke<T>(
       ] as T;
     case 'check_launcher_update':
       return {
-        currentVersion: '0.2.7',
-        latestVersion: '0.2.7',
+        currentVersion: '0.2.8',
+        latestVersion: '0.2.8',
         updateAvailable: false,
         releaseUrl: 'https://example.invalid/releases/latest',
         publishedAt: now(),

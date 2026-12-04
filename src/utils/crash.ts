@@ -11,7 +11,7 @@ export function formatCrashReport(
   instance: Instance | undefined,
   crash: CrashInfo,
   logs: GameLog[],
-  language: Language = 'ru',
+  language: Language = 'en',
 ): string {
   const english = language === 'en';
   const header = [

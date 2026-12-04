@@ -3,7 +3,7 @@
 All notable changes to HydroLauncher are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.2.8] — 2026-12-05
 
 ### Added
 - Background installation job queue: up to 2 concurrent jobs, per-instance serialization, pause/resume/cancel/retry, and persisted `jobs.json` history across restarts.
@@ -15,7 +15,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Microsoft OAuth sign-in (Xbox Live / XSTS / Minecraft Services), CSRF `state` validation, incognito auth window, automatic token refresh, and 3D skin/cape manager (`SkinsPage`).
 - `cargo clippy --all-targets -- -D warnings` check in CI and expanded backend/CLI/frontend unit test suites.
 
+### Changed
+- Switched default interface language to English (`en`) across backend defaults, UI fallbacks, and system tray menu.
+
 ### Fixed
+- Positioned `ToastHost` cleanly below the top-right RAM bar on `HomePage` and switched toast cards to an opaque surface so underlying controls never overlap or bleed through.
 - Drag-and-drop `.zip` HydroLauncher archives now route to archive import instead of folder import; Prism `.zip` archives are supported cleanly.
 - Cached `AppState.settings` resolution and automatic `JobsRegistry` reload on startup and `dataDir` changes.
 - Strict single-segment path validation and bounded ZIP extraction across instance, mod, backup, and drop services.
@@ -87,6 +91,7 @@ Initial public release.
 - Modrinth & Horizon mod catalogs with SWR caching.
 - Offline profiles, Adoptium Temurin auto-download, Quick Play, per-instance console, and 3 Liquid Glass themes.
 
+[0.2.8]: https://github.com/nnnegrvpeni-lang/HydroLauncher/releases/tag/v0.2.8
 [0.2.7]: https://github.com/nnnegrvpeni-lang/HydroLauncher/releases/tag/v0.2.7
 [0.2.6]: https://github.com/nnnegrvpeni-lang/HydroLauncher/releases/tag/v0.2.6
 [0.2.5]: https://github.com/nnnegrvpeni-lang/HydroLauncher/releases/tag/v0.2.5

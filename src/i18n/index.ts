@@ -6,12 +6,12 @@ export { translateIn, interpolate };
 export type { Language, TranslateParams };
 
 export const LANGUAGE_OPTIONS: Array<{ value: Language; label: string }> = [
-  { value: 'ru', label: 'Русский' },
   { value: 'en', label: 'English' },
+  { value: 'ru', label: 'Русский' },
 ];
 
 function currentLanguage(): Language {
-  return useSettingsStore.getState().settings?.language === 'en' ? 'en' : 'ru';
+  return useSettingsStore.getState().settings?.language === 'ru' ? 'ru' : 'en';
 }
 
 export function translate(text: string, params?: TranslateParams): string {
@@ -20,7 +20,7 @@ export function translate(text: string, params?: TranslateParams): string {
 
 export function useI18n() {
   const language: Language = useSettingsStore((s) =>
-    s.settings?.language === 'en' ? 'en' : 'ru',
+    s.settings?.language === 'ru' ? 'ru' : 'en',
   );
 
   const t = useCallback((text: string) => translateIn(language, text), [language]);
