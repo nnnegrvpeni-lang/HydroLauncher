@@ -112,14 +112,16 @@ export default function App() {
           setDropTargetId(useInstancesStore.getState().instances[0]?.id ?? '');
         }).catch((err) => useNotifyStore.getState().push(String(err), 'error'));
       }
-    }).then((fn) => { if (disposed) fn(); else unlisten = fn; });
+    }).then((fn) => { if (disposed) fn(); else unlisten = fn; }).catch(() => undefined);
     return () => { disposed = true; unlisten?.(); };
   }, []);
 
   const confirmDropImport = async () => {
     setDropBusy(true);
+    let idx = 0;
     try {
-      for (const item of dropItems) {
+      for (; idx < dropItems.length; idx++) {
+        const item = dropItems[idx];
         if (item.kind === 'modpack') await api.importMrpackFile(item.path);
         else if (item.kind === 'instance') {
           if (item.isDir) await api.importDropInstance(item.path);
@@ -130,11 +132,17 @@ export default function App() {
           await api.importDropContent(dropTargetId, item.path);
         }
       }
-      await useInstancesStore.getState().load();
       setDropItems([]);
       setPage('instances');
-    } catch (err) { useNotifyStore.getState().push(String(err), 'error'); }
-    finally { setDropBusy(false); }
+    } catch (err) {
+      if (idx > 0) {
+        setDropItems((prev) => prev.slice(idx));
+      }
+      useNotifyStore.getState().push(String(err), 'error');
+    } finally {
+      await useInstancesStore.getState().load();
+      setDropBusy(false);
+    }
   };
 
   if (loading) {
@@ -151,11 +159,20 @@ export default function App() {
 
       <TitleBar
         page={page}
-        onNavigate={setPage}
+        onNavigate={(next) => {
+          if (next !== 'skins') setSkinsAccountId(null);
+          setPage(next);
+        }}
         onQuickAddAccount={() => setQuickAccountOpen(true)}
       />
 
-      <main className="relative z-10 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]">
+      <main
+        className={
+          page === 'home'
+            ? 'relative z-10 min-h-0 flex-1 overflow-hidden'
+            : 'relative z-10 min-h-0 flex-1 overflow-y-auto [scrollbar-gutter:stable]'
+        }
+      >
         {page === 'home' && (
           <HomePage
             selectedInstanceId={selectedInstanceId}

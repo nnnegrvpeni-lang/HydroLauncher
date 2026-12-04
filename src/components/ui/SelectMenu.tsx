@@ -50,11 +50,19 @@ export function SelectMenu({
 }: SelectMenuProps) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
-  const [rect, setRect] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(
-    null,
-  );
+  const [rect, setRect] = useState<{
+    left: number;
+    top?: number;
+    bottom?: number;
+    width: number;
+    maxHeight: number;
+  } | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
 
   // Пересчитываем позицию при открытии и при любом изменении раскладки.
   useLayoutEffect(() => {
@@ -73,7 +81,8 @@ export function SelectMenu({
       const maxHeight = Math.max(96, Math.min(MAX_HEIGHT, flipUp ? spaceAbove : spaceBelow));
       setRect({
         left: Math.max(EDGE, Math.min(box.left, window.innerWidth - box.width - EDGE)),
-        top: flipUp ? box.top - GAP - maxHeight : box.bottom + GAP,
+        top: flipUp ? undefined : box.bottom + GAP,
+        bottom: flipUp ? window.innerHeight - box.top + GAP : undefined,
         width: box.width,
         maxHeight,
       });
@@ -148,6 +157,7 @@ export function SelectMenu({
               position: 'fixed',
               left: rect.left,
               top: rect.top,
+              bottom: rect.bottom,
               width: rect.width,
               maxHeight: rect.maxHeight,
             }}

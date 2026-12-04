@@ -30,9 +30,11 @@ import {
 import { InstanceIcon } from '../components/InstanceIcon';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
+import { SelectMenu } from '../components/ui/SelectMenu';
 import { useCatalogStore } from '../stores/catalogStore';
 import { useInstancesStore } from '../stores/instancesStore';
 import { useLinksStore } from '../stores/linksStore';
+import { useNotifyStore } from '../stores/notifyStore';
 import { useI18n } from '../i18n';
 import { isJobCanceled, localizeError } from '../i18n/errors';
 import { cn } from '../utils/cn';
@@ -183,7 +185,7 @@ function ModBodyMarkdown({ body }: { body: string }) {
       .replace(/<br\s*\/?>/gi, '\n')
       .replace(/<\/(p|div|h[1-6]|li)>/gi, '\n\n')
       .replace(/<[^>]+>/g, '')
-      .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '$1')
+      .replace(/(!?)\[([^\]]*)\]\(([^)]+)\)/g, (m, bang, text) => (bang ? m : text))
       .replace(/`([^`]+)`/g, '$1')
       .replace(/\*\*([^*]+)\*\*/g, '$1')
       .replace(/__([^_]+)__/g, '$1');
@@ -317,8 +319,6 @@ export function ModsPage({
 
     return allReleases.slice(0, 40);
   }, [versionCatalog, loaderFilter, loaderSupportedMc]);
-  const [versionMenuOpen, setVersionMenuOpen] = useState(false);
-  const versionMenuRef = useRef<HTMLDivElement>(null);
   const [horizonKindFilter, setHorizonKindFilter] = useState<string>('all');
   const [showHorizonGuide, setShowHorizonGuide] = useState(false);
   const [page, setPage] = useState(0);
@@ -362,6 +362,8 @@ export function ModsPage({
   const [detailVersions, setDetailVersions] = useState<ModrinthVersionInfo[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailTab, setDetailTab] = useState<'description' | 'versions' | 'gallery'>('description');
+  const searchSeqRef = useRef(0);
+  const detailSeqRef = useRef(0);
 
   // Подгружаем каталог версий, если он ещё не в кэше
   useEffect(() => {
@@ -371,6 +373,7 @@ export function ModsPage({
   }, [versionCatalog, ensureVersionCatalog]);
 
   const appLinks = useLinksStore((s) => s.links);
+  const notify = useNotifyStore((s) => s.push);
   const { t, tf, language } = useI18n();
 
   // Подгружаем поддерживаемые версии выбранного модлоадера и сбрасываем несовместимую версию игры
@@ -389,23 +392,14 @@ export function ModsPage({
     }
   }, [loaderFilter, gameVersionFilter, loaderSupportedMc]);
 
+  // При смене целевой сборки или источника закрываем открытую детальную карточку
   useEffect(() => {
-    if (!versionMenuOpen) return;
-    const handleClickOutside = (e: MouseEvent) => {
-      if (versionMenuRef.current && !versionMenuRef.current.contains(e.target as Node)) {
-        setVersionMenuOpen(false);
-      }
-    };
-    const handleKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setVersionMenuOpen(false);
-    };
-    window.addEventListener('mousedown', handleClickOutside);
-    window.addEventListener('keydown', handleKey);
-    return () => {
-      window.removeEventListener('mousedown', handleClickOutside);
-      window.removeEventListener('keydown', handleKey);
-    };
-  }, [versionMenuOpen]);
+    detailSeqRef.current += 1;
+    setDetailHit(null);
+    setDetailProject(null);
+    setDetailVersions([]);
+    setDetailLoading(false);
+  }, [targetInstanceId, catalogSource]);
 
   // При смене фильтров сбрасываем страницу на 0
   useEffect(() => {
@@ -447,6 +441,7 @@ export function ModsPage({
   }, [targetInstalledMods]);
 
   const searchMods = useCallback(async () => {
+    const seq = ++searchSeqRef.current;
     const trimmedQuery = query.trim();
 
     if (catalogSource === 'horizon') {
@@ -481,19 +476,21 @@ export function ModsPage({
           categories: [HORIZON_KIND_LABEL[h.kind] ?? h.kind, ...h.categories],
           versions: h.latestVersion ? [h.latestVersion] : [],
         }));
+        setModsSearch(cacheKey, mapped, res.totalHits);
+        if (seq !== searchSeqRef.current) return;
         setHits(mapped);
         setTotalHits(res.totalHits);
-        setModsSearch(cacheKey, mapped, res.totalHits);
       } catch (err) {
+        if (seq !== searchSeqRef.current) return;
         if (!cached) setError(String(err));
       } finally {
-        setLoading(false);
+        if (seq === searchSeqRef.current) setLoading(false);
       }
       return;
     }
 
     const effectiveLoader =
-      modrinthTypeFilter === 'shader' || modrinthTypeFilter === 'resourcepack'
+      modrinthTypeFilter !== 'mod'
         ? undefined
         : targetInstance && targetInstance.loader !== 'vanilla'
           ? targetInstance.loader
@@ -536,13 +533,15 @@ export function ModsPage({
         limit: PAGE_SIZE,
         offset: page * PAGE_SIZE,
       });
+      setModsSearch(cacheKey, res.hits, res.totalHits);
+      if (seq !== searchSeqRef.current) return;
       setHits(res.hits);
       setTotalHits(res.totalHits);
-      setModsSearch(cacheKey, res.hits, res.totalHits);
     } catch (err) {
+      if (seq !== searchSeqRef.current) return;
       if (!cached) setError(String(err));
     } finally {
-      setLoading(false);
+      if (seq === searchSeqRef.current) setLoading(false);
     }
   }, [
     catalogSource,
@@ -635,6 +634,8 @@ export function ModsPage({
   };
 
   const openModDetail = async (hit: ModrinthSearchHit) => {
+    const seq = ++detailSeqRef.current;
+    setError(null);
     setDetailHit(hit);
     setDetailProject(null);
     setDetailVersions([]);
@@ -643,6 +644,10 @@ export function ModsPage({
     try {
       if (catalogSource === 'horizon') {
         const d = await api.getHorizonModDetails(hit.projectId);
+        if (seq !== detailSeqRef.current) return;
+        const gameVersions = Array.from(
+          new Set(d.versions.map((v) => v.game).filter((v) => Boolean(v))),
+        );
         setDetailProject({
           id: d.id,
           slug: d.id,
@@ -654,7 +659,7 @@ export function ModsPage({
           followers: 0,
           categories: d.categories,
           loaders: ['horizon'],
-          gameVersions: ['26.3'],
+          gameVersions: gameVersions.length > 0 ? gameVersions : ['26.3'],
           sourceUrl: d.source,
           gallery: d.screenshots.map((url) => ({ url, title: null, description: null })),
         });
@@ -681,13 +686,15 @@ export function ModsPage({
             targetInstance?.minecraftVersion,
           ),
         ]);
+        if (seq !== detailSeqRef.current) return;
         setDetailProject(project);
         setDetailVersions(versions);
       }
     } catch (err) {
+      if (seq !== detailSeqRef.current) return;
       setError(String(err));
     } finally {
-      setDetailLoading(false);
+      if (seq === detailSeqRef.current) setDetailLoading(false);
     }
   };
 
@@ -774,12 +781,26 @@ export function ModsPage({
       <div className="hl-fade-up mx-auto max-w-[1160px] px-7 py-6">
         <button
           type="button"
-          onClick={() => setDetailHit(null)}
+          onClick={() => {
+            detailSeqRef.current += 1;
+            setDetailHit(null);
+            setDetailProject(null);
+            setDetailVersions([]);
+            setDetailLoading(false);
+            setError(null);
+          }}
           className="inline-flex items-center gap-1.5 rounded-[9px] border border-line-strong bg-surface/65 px-3 py-1.5 text-xs font-medium text-muted backdrop-blur-md transition-colors hover:bg-surface-2 hover:text-ink"
         >
           <ArrowLeft size={13} />
           {t('Назад к каталогу')}
         </button>
+
+        {error && (
+          <div className="mt-4 flex items-center gap-2 rounded-[10px] border border-danger/30 bg-danger/10 px-4 py-3 text-xs text-danger">
+            <AlertCircle size={14} className="shrink-0" />
+            <span>{localizeError(error, language)}</span>
+          </div>
+        )}
 
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr]">
           {/* Левая колонка — паспорт мода */}
@@ -872,19 +893,24 @@ export function ModsPage({
                     </span>
                   </div>
                 )}
-                <div className="pt-1">
-                  <a
-                    href={webProjectUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
-                  >
-                    {tf('Открыть на {source}', {
-                      source: catalogSource === 'horizon' ? 'Horizon' : 'Modrinth',
-                    })}
-                    <ExternalLink size={12} />
-                  </a>
-                </div>
+                {webProjectUrl && (
+                  <div className="pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void api
+                          .openExternalUrl(webProjectUrl)
+                          .catch((err) => notify(localizeError(String(err), language), 'error'))
+                      }
+                      className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted transition-colors hover:text-ink"
+                    >
+                      {tf('Открыть на {source}', {
+                        source: catalogSource === 'horizon' ? 'Horizon' : 'Modrinth',
+                      })}
+                      <ExternalLink size={12} />
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           </aside>
@@ -1161,24 +1187,17 @@ export function ModsPage({
 
             {!targetInstance && (
               <div
-                aria-disabled={
-                  modrinthTypeFilter === 'shader' || modrinthTypeFilter === 'resourcepack'
-                }
+                aria-disabled={modrinthTypeFilter !== 'mod'}
                 className={cn(
                   'flex items-center gap-1 rounded-[10px] border border-line bg-surface/55 p-1 backdrop-blur-xl transition-opacity duration-150',
-                  (modrinthTypeFilter === 'shader' || modrinthTypeFilter === 'resourcepack') &&
-                    'pointer-events-none opacity-35',
+                  modrinthTypeFilter !== 'mod' && 'pointer-events-none opacity-35',
                 )}
               >
                 {LOADER_FILTERS.map((lf) => (
                   <button
                     key={lf.id}
                     type="button"
-                    tabIndex={
-                      modrinthTypeFilter === 'shader' || modrinthTypeFilter === 'resourcepack'
-                        ? -1
-                        : 0
-                    }
+                    tabIndex={modrinthTypeFilter !== 'mod' ? -1 : 0}
                     onClick={() => setLoaderFilter(lf.id)}
                     className={cn(
                       'rounded-[7px] border px-2.5 py-1 text-xs font-medium transition-colors duration-150',
@@ -1194,74 +1213,16 @@ export function ModsPage({
             )}
 
             {!targetInstance && (
-              <div ref={versionMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => setVersionMenuOpen((v) => !v)}
-                  className={cn(
-                    'flex h-[34px] items-center gap-2 rounded-[10px] border bg-surface/55 px-3 text-xs backdrop-blur-xl transition-colors',
-                    versionMenuOpen || gameVersionFilter !== 'all'
-                      ? 'border-line-strong text-ink'
-                      : 'border-line text-muted hover:border-line-strong hover:text-ink',
-                  )}
-                >
-                  <span className="font-mono">
-                    {gameVersionFilter === 'all' ? t('Все версии') : gameVersionFilter}
-                  </span>
-                  <ChevronDown
-                    size={12}
-                    className={cn(
-                      'text-faint transition-transform duration-150',
-                      versionMenuOpen && 'rotate-180 text-ink',
-                    )}
-                  />
-                </button>
-
-                {versionMenuOpen && (
-                  <div className="absolute right-0 top-full z-30 mt-1.5 w-[164px] overflow-hidden rounded-[9px] border border-line-strong bg-surface/95 p-1 shadow-[0_14px_32px_rgba(0,0,0,0.55)] backdrop-blur-xl">
-                    <div className="max-h-[240px] space-y-0.5 overflow-y-auto pr-0.5">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setGameVersionFilter('all');
-                          setVersionMenuOpen(false);
-                        }}
-                        className={cn(
-                          'flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors',
-                          gameVersionFilter === 'all'
-                            ? 'bg-bg-well font-medium text-ink'
-                            : 'text-muted hover:bg-bg-well/60 hover:text-ink',
-                        )}
-                      >
-                        <span>{t('Все версии')}</span>
-                        {gameVersionFilter === 'all' && <Check size={12} className="text-led" />}
-                      </button>
-                      {releaseVersions.map((ver) => {
-                        const active = gameVersionFilter === ver;
-                        return (
-                          <button
-                            key={ver}
-                            type="button"
-                            onClick={() => {
-                              setGameVersionFilter(ver);
-                              setVersionMenuOpen(false);
-                            }}
-                            className={cn(
-                              'flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left font-mono text-xs transition-colors',
-                              active
-                                ? 'bg-bg-well font-medium text-ink'
-                                : 'text-muted hover:bg-bg-well/60 hover:text-ink',
-                            )}
-                          >
-                            <span>{ver}</span>
-                            {active && <Check size={12} className="text-led" />}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </div>
+              <SelectMenu
+                value={gameVersionFilter}
+                onChange={setGameVersionFilter}
+                ariaLabel={t('Версия игры')}
+                className="w-[152px]"
+                options={[
+                  { value: 'all', label: t('Все версии') },
+                  ...releaseVersions.map((ver) => ({ value: ver, label: ver })),
+                ]}
+              />
             )}
           </div>
         )}

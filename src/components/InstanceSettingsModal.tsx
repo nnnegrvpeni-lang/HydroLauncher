@@ -14,7 +14,7 @@ import { useI18n } from '../i18n';
 import { localizeError } from '../i18n/errors';
 import { cn } from '../utils/cn';
 import { formatArgs, splitArgs } from '../utils/args';
-import { formatMemory } from '../utils/format';
+import { formatLoaderLabel, formatMemory } from '../utils/format';
 import {
   backgroundLabel,
   resolveInstanceIcon,
@@ -74,7 +74,8 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
       ),
     );
     setIconEditorOpen(false);
-  }, [instance, settings?.defaultMemoryMb]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance?.id]);
 
   useEffect(() => {
     if (!instance || instance.engine !== 'horizon') {
@@ -93,7 +94,7 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
     return () => {
       active = false;
     };
-  }, [instance]);
+  }, [instance?.id, instance?.engine]);
 
   useEffect(() => {
     if (!instance || instance.engine !== 'java') {
@@ -112,22 +113,25 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
     return () => {
       active = false;
     };
-  }, [instance]);
+  }, [instance?.id, instance?.engine]);
 
   useEffect(() => {
     if (!instance) {
       setLoaderVersions([]);
+      setLoaderVersionsLoading(false);
       return;
     }
     let active = true;
     if (instance.engine === 'horizon') {
       setLoaderVersions([]);
+      setLoaderVersionsLoading(false);
       void ensureHorizonReleases();
       return;
     }
 
     if (instance.loader === 'vanilla') {
       setLoaderVersions([]);
+      setLoaderVersionsLoading(false);
       return;
     }
     setLoaderVersionsLoading(true);
@@ -145,7 +149,13 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
     return () => {
       active = false;
     };
-  }, [instance, ensureHorizonReleases]);
+  }, [
+    instance?.id,
+    instance?.engine,
+    instance?.loader,
+    instance?.minecraftVersion,
+    ensureHorizonReleases,
+  ]);
 
   if (!instance) return null;
 
@@ -185,7 +195,7 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
     : t('Не установлено — бинарники скачаются при первом запуске');
 
   const submit = async () => {
-    if (!name.trim()) return;
+    if (!name.trim() || runtimeLocked) return;
     setSaving(true);
     const nextLoaderVersion =
       instance.engine === 'horizon' || instance.loader !== 'vanilla'
@@ -223,17 +233,24 @@ export function InstanceSettingsModal({ instance, onClose }: InstanceSettingsMod
     <Modal
       open={Boolean(instance)}
       title={t('Параметры сборки')}
-      subtitle={`${instance.minecraftVersion} · ${instance.engine === 'horizon' ? 'Rust' : instance.loader}`}
+      subtitle={`${instance.minecraftVersion} · ${
+        instance.engine === 'horizon' ? 'Horizon (Rust)' : formatLoaderLabel(instance.loader)
+      }`}
       onClose={onClose}
       footer={
         <>
+          {runtimeLocked && (
+            <span className="mr-auto text-[11.5px] text-warn">
+              {t('Остановите игру, чтобы изменить параметры')}
+            </span>
+          )}
           <Button variant="ghost" onClick={onClose}>
             {t('Отмена')}
           </Button>
           <Button
             variant="primary"
             onClick={() => void submit()}
-            disabled={!name.trim() || saving}
+            disabled={!name.trim() || saving || runtimeLocked}
           >
             {t('Сохранить')}
           </Button>

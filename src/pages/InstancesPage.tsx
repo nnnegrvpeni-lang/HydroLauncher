@@ -25,18 +25,22 @@ import { useLaunchStore } from '../stores/launchStore';
 import { useNotifyStore } from '../stores/notifyStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useI18n } from '../i18n';
+import { localizeError } from '../i18n/errors';
 import { localizeProgressMessage } from '../i18n/progress';
 import { cn } from '../utils/cn';
 import { formatMemory, formatPlayTime } from '../utils/format';
 import { api, type Instance, type ModLoaderKind } from '../api';
 
-const LOADER_FILTERS: Array<{ value: 'all' | ModLoaderKind; label: string }> = [
+type LoaderFilter = 'all' | 'horizon' | ModLoaderKind;
+
+const LOADER_FILTERS: Array<{ value: LoaderFilter; label: string }> = [
   { value: 'all', label: 'Все' },
   { value: 'vanilla', label: 'Vanilla' },
   { value: 'fabric', label: 'Fabric' },
   { value: 'forge', label: 'Forge' },
   { value: 'neoforge', label: 'NeoForge' },
   { value: 'quilt', label: 'Quilt' },
+  { value: 'horizon', label: 'Horizon' },
 ];
 
 const LOADER_LABEL: Record<string, string> = {
@@ -69,7 +73,7 @@ export function InstancesPage({
   const { t, tf, language } = useI18n();
 
   const [query, setQuery] = useState('');
-  const [loaderFilter, setLoaderFilter] = useState<'all' | ModLoaderKind>('all');
+  const [loaderFilter, setLoaderFilter] = useState<LoaderFilter>('all');
   const [createOpen, setCreateOpen] = useState(false);
   const [editing, setEditing] = useState<Instance | null>(null);
   const [detailInstanceId, setDetailInstanceId] = useState<string | null>(null);
@@ -87,7 +91,7 @@ export function InstancesPage({
       await reload();
       notify(tf('Сборка импортирована: {name}', { name: created.name }));
     } catch (err) {
-      notify(String(err), 'error');
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setImporting(false);
     }
@@ -100,7 +104,7 @@ export function InstancesPage({
       await reload();
       notify(tf('Создана копия «{name}»', { name: copy.name }));
     } catch (err) {
-      notify(String(err), 'error');
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setDuplicatingId(null);
     }
@@ -112,7 +116,7 @@ export function InstancesPage({
       const result = await api.exportInstanceMrpack(instance.id);
       if (result) notify(tf('Сборка экспортирована: {path}', { path: result.path }));
     } catch (err) {
-      notify(String(err), 'error');
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setExportingId(null);
     }
@@ -126,8 +130,13 @@ export function InstancesPage({
   const defaultMemoryMb = settings?.defaultMemoryMb ?? 4096;
 
   const filtered = instances.filter((i) => {
-    const matchesLoader = loaderFilter === 'all' || i.loader === loaderFilter;
-    const matchesQuery = `${i.name} ${i.minecraftVersion} ${i.loader}`
+    const matchesLoader =
+      loaderFilter === 'all'
+        ? true
+        : loaderFilter === 'horizon'
+          ? i.engine === 'horizon'
+          : i.engine !== 'horizon' && i.loader === loaderFilter;
+    const matchesQuery = `${i.name} ${i.minecraftVersion} ${i.engine === 'horizon' ? 'horizon' : i.loader}`
       .toLowerCase()
       .includes(query.trim().toLowerCase());
     return matchesLoader && matchesQuery;

@@ -186,7 +186,7 @@ export type JobStatus =
   | 'failed'
   | 'canceled';
 
-export type JobKind = 'prepare' | 'modInstall' | 'modpack';
+export type JobKind = 'prepare' | 'modInstall' | 'modpack' | 'import';
 
 export interface JobRetry {
   /** Команда бэкенда для повтора с теми же аргументами. */

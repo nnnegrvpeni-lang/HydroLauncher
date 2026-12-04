@@ -131,6 +131,8 @@ export function InstanceModsModal({
 
   const [screenshots, setScreenshots] = useState<InstanceScreenshot[]>([]);
   const [screenshotsLoading, setScreenshotsLoading] = useState(false);
+  const [historicalLogs, setHistoricalLogs] = useState<string[]>([]);
+  const [historicalLogsLoading, setHistoricalLogsLoading] = useState(false);
 
   const [worlds, setWorlds] = useState<InstanceWorld[]>([]);
   const [worldsLoading, setWorldsLoading] = useState(false);
@@ -175,22 +177,55 @@ export function InstanceModsModal({
   }, []);
 
   useEffect(() => {
+    setVersionPickerMod(null);
+    setUpdates({});
+    setUpdatesCheckedOnce(false);
+    setRenaming(false);
+    setPendingWorldDelete(null);
+    setPendingRestore(null);
+    setPendingBackupDelete(null);
+    setPendingUpdates(null);
+    setExpandedWorld(null);
+    setScreenshots([]);
+    setWorlds([]);
+    setBackups([]);
+    setHistoricalLogs([]);
+    setError(null);
+
     if (instance) {
       setTab('mods');
-      setVersionPickerMod(null);
-      setUpdates({});
-      setUpdatesCheckedOnce(false);
-      setRenaming(false);
       setDraftName(instance.name);
       void loadMods(instance.id);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance?.id, loadMods]);
 
   useEffect(() => {
     if (instance && tab === 'screenshots') {
       void loadScreenshots(instance.id);
     }
-  }, [instance, tab, loadScreenshots]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance?.id, tab, loadScreenshots]);
+
+  useEffect(() => {
+    if (!instance || tab !== 'logs') return;
+    let active = true;
+    setHistoricalLogsLoading(true);
+    api
+      .readInstanceLog(instance.id, 300)
+      .then((lines) => {
+        if (active) setHistoricalLogs(lines);
+      })
+      .catch(() => {
+        if (active) setHistoricalLogs([]);
+      })
+      .finally(() => {
+        if (active) setHistoricalLogsLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [instance?.id, tab]);
 
   const loadWorlds = useCallback(async (instanceId: string) => {
     setWorldsLoading(true);
@@ -213,7 +248,8 @@ export function InstanceModsModal({
     if (instance && tab === 'worlds') {
       void loadWorlds(instance.id);
     }
-  }, [instance, tab, loadWorlds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [instance?.id, tab, loadWorlds]);
 
   const handleBackupWorld = async (folderName: string) => {
     if (!instance) return;
@@ -288,17 +324,36 @@ export function InstanceModsModal({
   useEffect(() => {
     if (!instance) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (versionPickerMod) {
-          setVersionPickerMod(null);
-        } else {
-          onClose();
-        }
+      if (e.key !== 'Escape') return;
+      if (
+        (pendingUpdates && pendingUpdates.length > 0) ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+      if (pendingRestore) {
+        setPendingRestore(null);
+      } else if (pendingBackupDelete) {
+        setPendingBackupDelete(null);
+      } else if (pendingWorldDelete) {
+        setPendingWorldDelete(null);
+      } else if (versionPickerMod) {
+        setVersionPickerMod(null);
+      } else {
+        onClose();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [instance, versionPickerMod, onClose]);
+  }, [
+    instance,
+    versionPickerMod,
+    pendingUpdates,
+    pendingWorldDelete,
+    pendingRestore,
+    pendingBackupDelete,
+    onClose,
+  ]);
 
   const handleToggleMod = async (fileName: string) => {
     if (!instance) return;
@@ -308,6 +363,14 @@ export function InstanceModsModal({
       setMods((prev) =>
         prev.map((m) => (m.fileName === fileName ? { ...m, fileName: newName } : m)),
       );
+      setUpdates((prev) => {
+        const existing = prev[fileName];
+        if (!existing) return prev;
+        const next = { ...prev };
+        delete next[fileName];
+        next[newName] = { ...existing, fileName: newName };
+        return next;
+      });
     } catch (err) {
       setError(String(err));
     }
@@ -339,9 +402,23 @@ export function InstanceModsModal({
     else setUpdatingAll(true);
     setError(null);
     let done = 0;
+    let hadError: string | null = null;
     for (const upd of list) {
       try {
+        const wasDisabled = upd.fileName.endsWith('.disabled');
         await api.installModrinthMod(instance.id, upd.projectId, upd.latestVersionId);
+        if (wasDisabled) {
+          const refreshed = await api.getInstalledMods(instance.id);
+          const installed = refreshed.find(
+            (m) =>
+              m.projectId === upd.projectId &&
+              m.versionId === upd.latestVersionId &&
+              !m.fileName.endsWith('.disabled'),
+          );
+          if (installed) {
+            await api.toggleInstalledMod(instance.id, installed.fileName);
+          }
+        }
         done += 1;
         setUpdates((prev) => {
           const next = { ...prev };
@@ -349,11 +426,12 @@ export function InstanceModsModal({
           return next;
         });
       } catch (err) {
-        if (!isJobCanceled(String(err))) setError(String(err));
+        if (!isJobCanceled(String(err))) hadError = String(err);
         else break;
       }
     }
     await loadMods(instance.id);
+    if (hadError) setError(hadError);
     if (single) setUpdatingFile(null);
     else {
       setUpdatingAll(false);
@@ -473,12 +551,13 @@ export function InstanceModsModal({
   };
 
   const instanceLogs = instance ? (logsByInstance[instance.id] ?? EMPTY_LOGS) : EMPTY_LOGS;
+  const visibleLogCount = instanceLogs.length > 0 ? instanceLogs.length : historicalLogs.length;
 
   useEffect(() => {
     if (tab === 'logs' && logsEndRef.current) {
       logsEndRef.current.scrollTop = logsEndRef.current.scrollHeight;
     }
-  }, [tab, instanceLogs.length]);
+  }, [tab, instanceLogs.length, historicalLogs.length]);
 
   const handleSaveName = async () => {
     if (!instance) return;
@@ -501,7 +580,11 @@ export function InstanceModsModal({
 
   const handleCopyLogs = async () => {
     try {
-      await navigator.clipboard.writeText(instanceLogs.map((l) => l.line).join('\n'));
+      const text =
+        instanceLogs.length > 0
+          ? instanceLogs.map((l) => l.line).join('\n')
+          : historicalLogs.join('\n');
+      await navigator.clipboard.writeText(text);
       setLogsCopied(true);
       setTimeout(() => setLogsCopied(false), 1400);
     } catch {
@@ -861,19 +944,19 @@ export function InstanceModsModal({
                 <Terminal size={13} className="text-muted" />
                 <span className="text-xs font-medium text-ink">{t('Консоль сборки')}</span>
                 <span className="font-mono text-[11px] text-faint">
-                  ({instanceLogs.length})
+                  ({visibleLogCount})
                 </span>
               </div>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => void api.openInstanceLog(instance.id).catch(() => undefined)}
+                  onClick={() => void api.openInstanceLog(instance.id).catch((err) => setError(String(err)))}
                   className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] text-muted transition-colors hover:bg-surface-2 hover:text-ink"
                 >
                   <FolderOpen size={12} />
                   {t('Открыть лог')}
                 </button>
-                {instanceLogs.length > 0 && (
+                {visibleLogCount > 0 && (
                   <>
                     <button
                       type="button"
@@ -887,14 +970,16 @@ export function InstanceModsModal({
                       )}
                       {logsCopied ? t('Скопировано') : t('Копировать')}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => clearLogs(instance.id)}
-                      className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] text-muted transition-colors hover:bg-surface-2 hover:text-ink"
-                    >
-                      <Trash2 size={12} />
-                      {t('Очистить')}
-                    </button>
+                    {instanceLogs.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => clearLogs(instance.id)}
+                        className="inline-flex h-7 items-center gap-1.5 rounded-[7px] px-2.5 text-[11.5px] text-muted transition-colors hover:bg-surface-2 hover:text-ink"
+                      >
+                        <Trash2 size={12} />
+                        {t('Очистить')}
+                      </button>
+                    )}
                   </>
                 )}
               </div>
@@ -903,11 +988,16 @@ export function InstanceModsModal({
               ref={logsEndRef}
               className="min-h-0 flex-1 cursor-text overflow-y-auto bg-bg-well/65 px-4 py-3 font-mono text-[11.5px] leading-[1.65] select-text"
             >
-              {instanceLogs.length === 0 ? (
+              {historicalLogsLoading && visibleLogCount === 0 ? (
+                <div className="flex items-center gap-2 text-muted">
+                  <Loader2 size={13} className="animate-spin" />
+                  <span>{t('Загрузка логов…')}</span>
+                </div>
+              ) : visibleLogCount === 0 ? (
                 <p className="text-muted">
                   {t('Логов пока нет — запустите сборку, чтобы увидеть вывод процесса.')}
                 </p>
-              ) : (
+              ) : instanceLogs.length > 0 ? (
                 instanceLogs.map((log, i) => (
                   <p
                     key={`${log.timestamp}-${i}`}
@@ -917,6 +1007,12 @@ export function InstanceModsModal({
                     )}
                   >
                     {log.line}
+                  </p>
+                ))
+              ) : (
+                historicalLogs.map((line, i) => (
+                  <p key={`hist-${i}`} className="break-all whitespace-pre-wrap text-muted">
+                    {line}
                   </p>
                 ))
               )}
@@ -951,7 +1047,11 @@ export function InstanceModsModal({
                           src={shot.dataUrl}
                           alt={shot.fileName}
                           className="h-full w-full cursor-pointer object-cover transition-opacity hover:opacity-90"
-                          onClick={() => void api.openScreenshotFile(instance.id, shot.fileName)}
+                          onClick={() =>
+                            void api
+                              .openScreenshotFile(instance.id, shot.fileName)
+                              .catch((err) => setError(String(err)))
+                          }
                         />
                       ) : (
                         <div className="flex h-full items-center justify-center text-xs text-faint">
@@ -971,7 +1071,11 @@ export function InstanceModsModal({
                       <div className="flex shrink-0 items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => void api.openScreenshotFile(instance.id, shot.fileName)}
+                          onClick={() =>
+                            void api
+                              .openScreenshotFile(instance.id, shot.fileName)
+                              .catch((err) => setError(String(err)))
+                          }
                           title={t('Открыть')}
                           className="rounded-[6px] p-1.5 text-muted transition-colors hover:bg-surface-2 hover:text-ink"
                         >
@@ -1480,6 +1584,7 @@ export function InstanceModsModal({
 
       <Modal
         open={Boolean(pendingUpdates && pendingUpdates.length > 0)}
+        stacked
         title={
           pendingUpdates && pendingUpdates.length > 1
             ? t('Обновить все моды?')

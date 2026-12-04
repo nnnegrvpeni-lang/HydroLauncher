@@ -13,7 +13,16 @@ interface SettingsState {
 }
 
 function resolveTheme(mode: ThemeMode): 'dark' | 'night' | 'light' {
-  if (mode === 'system') return 'dark';
+  if (mode === 'system') {
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-color-scheme: light)').matches
+    ) {
+      return 'light';
+    }
+    return 'dark';
+  }
   return mode;
 }
 
@@ -53,5 +62,15 @@ export const useSettingsStore = create<SettingsState>((set, get) => ({
 export function useInitSettings() {
   useEffectSync(() => {
     void useSettingsStore.getState().load();
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia('(prefers-color-scheme: light)');
+    const onChange = () => {
+      const current = useSettingsStore.getState().settings;
+      if (current?.theme === 'system') {
+        useSettingsStore.getState().applyTheme('system');
+      }
+    };
+    media.addEventListener('change', onChange);
+    return () => media.removeEventListener('change', onChange);
   }, []);
 }

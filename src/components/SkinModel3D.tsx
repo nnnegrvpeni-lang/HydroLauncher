@@ -239,7 +239,7 @@ export function SkinModel3D({
           className="pointer-events-none absolute bottom-[16%] left-1/2 h-6 w-[46%] -translate-x-1/2 rounded-[50%] bg-black/35 blur-md"
         />
 
-        {texture && (
+        {texture ? (
           <div
             style={{
               width: 0,
@@ -253,6 +253,10 @@ export function SkinModel3D({
               <Cuboid key={id} texture={texture} scale={scale} {...part} />
             ))}
           </div>
+        ) : (
+          <p className="px-4 text-center text-xs text-muted">
+            {t('Текстура скина недоступна')}
+          </p>
         )}
       </div>
 

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -21,6 +21,7 @@ import { LANGUAGE_OPTIONS, useI18n, type Language } from '../i18n';
 import { localizeError } from '../i18n/errors';
 import { useAccountsStore } from '../stores/accountsStore';
 import { useInstancesStore } from '../stores/instancesStore';
+import { useJobsStore } from '../stores/jobsStore';
 import { useLinksStore } from '../stores/linksStore';
 import { useNotifyStore } from '../stores/notifyStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -324,6 +325,13 @@ function PerformanceGroup() {
   const save = useSettingsStore((s) => s.save);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
   const { t, tf } = useI18n();
+  const [draftMemory, setDraftMemory] = useState(settings?.defaultMemoryMb ?? 2048);
+
+  useEffect(() => {
+    if (settings) {
+      setDraftMemory(settings.defaultMemoryMb);
+    }
+  }, [settings]);
 
   if (!settings) return null;
 
@@ -331,7 +339,13 @@ function PerformanceGroup() {
   const step = 512;
   const sliderMax = Math.max(step, Math.floor(maxMb / step) * step);
   const recommended = systemInfo?.recommendedMemoryMb ?? 0;
-  const isRecommended = recommended > 0 && settings.defaultMemoryMb === recommended;
+  const isRecommended = recommended > 0 && draftMemory === recommended;
+
+  const commitMemory = (nextMb: number) => {
+    if (nextMb !== settings.defaultMemoryMb) {
+      void save({ ...settings, defaultMemoryMb: nextMb });
+    }
+  };
 
   return (
     <Group
@@ -339,7 +353,7 @@ function PerformanceGroup() {
       description={t('Параметры по умолчанию для сборок без собственного лимита')}
       action={
         <span className="rounded-[5px] border border-line-strong bg-bg-well px-2.5 py-1 font-mono text-xs font-medium text-ink tabular-nums">
-          {formatMemory(settings.defaultMemoryMb)}
+          {formatMemory(draftMemory)}
         </span>
       }
     >
@@ -349,10 +363,11 @@ function PerformanceGroup() {
           min={step}
           max={sliderMax}
           step={step}
-          value={Math.min(settings.defaultMemoryMb, sliderMax)}
-          onChange={(e) =>
-            void save({ ...settings, defaultMemoryMb: Number(e.target.value) })
-          }
+          value={Math.min(draftMemory, sliderMax)}
+          onChange={(e) => setDraftMemory(Number(e.target.value))}
+          onPointerUp={() => commitMemory(draftMemory)}
+          onKeyUp={() => commitMemory(draftMemory)}
+          onBlur={() => commitMemory(draftMemory)}
           className="hl-range"
           aria-label={t('Память по умолчанию')}
         />
@@ -371,7 +386,10 @@ function PerformanceGroup() {
             </span>
             <button
               type="button"
-              onClick={() => void save({ ...settings, defaultMemoryMb: recommended })}
+              onClick={() => {
+                setDraftMemory(recommended);
+                void save({ ...settings, defaultMemoryMb: recommended });
+              }}
               className={cn(
                 'shrink-0 rounded-[6px] px-2 py-1 text-[11.5px] font-medium text-accent transition-colors hover:bg-accent/10',
                 isRecommended && 'invisible',
@@ -495,17 +513,47 @@ function ContentGroup() {
 function JavaGroup() {
   const settings = useSettingsStore((s) => s.settings);
   const save = useSettingsStore((s) => s.save);
-  const { t } = useI18n();
+  const notify = useNotifyStore((s) => s.push);
+  const { t, language } = useI18n();
   const [runtimes, setRuntimes] = useState<JavaRuntime[]>([]);
   const [loading, setLoading] = useState(false);
   const [downloading, setDownloading] = useState<number | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const savedPathsText = (settings?.customJavaPaths ?? []).join('\n');
+  const [pathsText, setPathsText] = useState(savedPathsText);
+  const [pathsFocused, setPathsFocused] = useState(false);
+
+  useEffect(() => {
+    if (!pathsFocused) {
+      setPathsText(savedPathsText);
+    }
+  }, [savedPathsText, pathsFocused]);
+
+  const commitJavaPaths = (text: string) => {
+    if (!settings) return;
+    const nextPaths = text
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const prevPaths = settings.customJavaPaths ?? [];
+    if (
+      nextPaths.length === prevPaths.length &&
+      nextPaths.every((p, idx) => p === prevPaths[idx])
+    ) {
+      return;
+    }
+    void save({ ...settings, customJavaPaths: nextPaths }).catch((err) => {
+      notify(localizeError(String(err), language), 'error');
+    });
+  };
 
   const load = async () => {
     setLoading(true);
     try {
       setRuntimes(await api.getJavaRuntimes());
       setLoaded(true);
+    } catch (err) {
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setLoading(false);
     }
@@ -516,6 +564,8 @@ function JavaGroup() {
     try {
       await api.downloadJavaRuntime(major);
       await load();
+    } catch (err) {
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setDownloading(null);
     }
@@ -602,14 +652,12 @@ function JavaGroup() {
         <textarea
           id="java-paths"
           rows={2}
-          value={(settings?.customJavaPaths ?? []).join('\n')}
-          onChange={(e) => {
-            if (settings) {
-              void save({
-                ...settings,
-                customJavaPaths: e.target.value.split('\n').filter((line) => line.trim()),
-              });
-            }
+          value={pathsText}
+          onChange={(e) => setPathsText(e.target.value)}
+          onFocus={() => setPathsFocused(true)}
+          onBlur={() => {
+            setPathsFocused(false);
+            commitJavaPaths(pathsText);
           }}
           placeholder="C:\Program Files\Java\jdk-21\bin\java.exe"
           className="hl-textarea"
@@ -618,6 +666,16 @@ function JavaGroup() {
     </Group>
   );
 }
+
+const STORAGE_CATEGORY_LABELS: Record<string, string> = {
+  instances: 'Сборки',
+  assets: 'Ресурсы',
+  libraries: 'Библиотеки',
+  versions: 'Версии',
+  runtimes: 'Java и Horizon',
+  cache: 'Кэш',
+  other: 'Прочее',
+};
 
 function StorageGroup() {
   const settings = useSettingsStore((s) => s.settings);
@@ -631,13 +689,27 @@ function StorageGroup() {
   const [storage, setStorage] = useState<StorageReport | null>(null);
   const [storageLoading, setStorageLoading] = useState(false);
   const [storageCleaning, setStorageCleaning] = useState(false);
+  const mountedRef = useRef(true);
+
   const loadStorage = async () => {
     setStorageLoading(true);
-    try { setStorage(await api.getStorageReport()); }
-    catch (err) { notify(String(err), 'error'); }
-    finally { setStorageLoading(false); }
+    try {
+      const report = await api.getStorageReport();
+      if (mountedRef.current) setStorage(report);
+    } catch (err) {
+      if (mountedRef.current) notify(localizeError(String(err), language), 'error');
+    } finally {
+      if (mountedRef.current) setStorageLoading(false);
+    }
   };
-  useEffect(() => { void loadStorage(); }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    void loadStorage();
+    return () => {
+      mountedRef.current = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!settings) return null;
 
@@ -647,11 +719,12 @@ function StorageGroup() {
       const result = await api.cleanupHorizonCache();
       if (result.freedBytes > 0) {
         notify(tf('Очищено {size} кэша Horizon', { size: formatBytes(result.freedBytes, language) }));
+        await loadStorage();
       } else {
         notify(t('Нечего удалять: все версии Horizon используются сборками'));
       }
     } catch (err) {
-      notify(String(err), 'error');
+      notify(localizeError(String(err), language), 'error');
     } finally {
       setCleaning(false);
     }
@@ -662,16 +735,18 @@ function StorageGroup() {
       setError(t('Остановите игру перед сменой папки данных'));
       return;
     }
-    const dir = await api.pickDirectory();
-    if (!dir) return;
     try {
+      const dir = await api.pickDirectory();
+      if (!dir) return;
       await api.validateDataDir(dir);
       await save({ ...settings, dataDir: dir });
       setError(null);
-      // Папка данных сменилась — перечитываем сборки и профили, иначе UI покажет старое.
+      // Папка данных сменилась — перечитываем сборки, профили, задачи и отчёт о месте.
       await Promise.all([
         useInstancesStore.getState().load(),
         useAccountsStore.getState().load(),
+        useJobsStore.getState().load(),
+        loadStorage(),
       ]);
     } catch (err) {
       setError(String(err));
@@ -756,7 +831,24 @@ function StorageGroup() {
           <div><p className="text-[13px] font-medium text-ink">{t('Использование места')}</p><p className="text-xs text-muted">{storage ? formatBytes(storage.totalBytes, language) : t('Размеры файлов лаунчера')}</p></div>
           <Button size="sm" variant="ghost" onClick={() => void loadStorage()} disabled={storageLoading}>{storageLoading ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}{t('Обновить')}</Button>
         </div>
-        {storage?.categories.map((category) => <div key={category.id} className="mb-2 flex items-center gap-3 text-xs"><span className="w-24 text-muted">{t(category.id)}</span><div className="h-1.5 flex-1 overflow-hidden rounded bg-bg-well"><div className="h-full rounded bg-accent" style={{ width: `${storage.totalBytes ? Math.min(100, category.sizeBytes / storage.totalBytes * 100) : 0}%` }} /></div><span className="w-20 text-right text-ink">{formatBytes(category.sizeBytes, language)}</span></div>)}
+        {storage?.categories.map((category) => (
+          <div key={category.id} className="mb-2 flex items-center gap-3 text-xs">
+            <span className="w-28 truncate text-muted">
+              {t(STORAGE_CATEGORY_LABELS[category.id] ?? category.id)}
+            </span>
+            <div className="h-1.5 flex-1 overflow-hidden rounded bg-bg-well">
+              <div
+                className="h-full rounded bg-accent"
+                style={{
+                  width: `${storage.totalBytes ? Math.min(100, (category.sizeBytes / storage.totalBytes) * 100) : 0}%`,
+                }}
+              />
+            </div>
+            <span className="w-20 text-right text-ink">
+              {formatBytes(category.sizeBytes, language)}
+            </span>
+          </div>
+        ))}
         {storage?.instances.map((instance) => <p key={instance.id} className="mt-2 flex justify-between text-xs text-muted"><span>{instance.name}</span><span>{formatBytes(instance.totalBytes, language)}</span></p>)}
       </div>
       <div className="flex items-center justify-between gap-4 px-5 py-3.5"><div><p className="text-[13px] font-medium text-ink">{t('Очистка кэша и логов')}</p><p className="text-xs text-muted">{t('Удаляются только кэш и логи; сборки и миры сохраняются')}</p></div><div className="flex gap-2">{(['cache', 'logs'] as const).map((kind) => <Button key={kind} size="md" variant="secondary" disabled={storageCleaning} onClick={async () => { setStorageCleaning(true); try { const freed = await api.cleanupStorage(kind); notify(tf('Освобождено {size}', { size: formatBytes(freed, language) })); await loadStorage(); } catch (err) { notify(String(err), 'error'); } finally { setStorageCleaning(false); } }}>{storageCleaning ? <Loader2 size={13} className="animate-spin" /> : <Trash2 size={13} />}{t(kind === 'cache' ? 'Кэш' : 'Логи')}</Button>)}</div></div>

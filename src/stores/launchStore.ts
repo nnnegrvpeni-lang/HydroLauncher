@@ -29,7 +29,7 @@ export const useLaunchStore = create<LaunchState>((set) => ({
 
   setProgress: (p) => {
     set({ progress: p });
-    if (p.stage === 'done' || p.percent >= 100) {
+    if (p.stage === 'done') {
       window.setTimeout(() => {
         useLaunchStore.setState((state) =>
           state.progress === p ? { progress: null } : state,
@@ -72,7 +72,7 @@ export function useInitLaunchListeners() {
       listenLaunchProgress((p) => useLaunchStore.getState().setProgress(p)),
       listenLaunchLog((log) => useLaunchStore.getState().appendLog(log)),
       listenLaunchState(({ instanceId, state, exitCode }) => {
-        if (state === 'running' || state === 'exited' || state === 'crashed') {
+        if (state === 'running' || state === 'exited' || state === 'crashed' || state === 'idle') {
           useLaunchStore.getState().clearProgress(instanceId);
         }
         if (state === 'crashed') {

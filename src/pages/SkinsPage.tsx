@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Check,
   ImagePlus,
@@ -41,6 +41,11 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
     microsoftAccounts.find((account) => account.id === selectedId) ??
     microsoftAccounts[0] ??
     null;
+  const selectedIdRef = useRef<string | null>(selected?.id ?? null);
+  selectedIdRef.current = selected?.id ?? null;
+  const handleSkinLoadFail = useCallback(() => {
+    setError(t('Не удалось загрузить текстуру скина'));
+  }, [t]);
 
   // Выбранный аккаунт мог исчезнуть (выход, удаление) — переключаемся на первый.
   useEffect(() => {
@@ -89,15 +94,17 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
   };
 
   const run = async (action: () => Promise<SkinProfile>) => {
+    const targetId = selected?.id ?? null;
     setBusy(true);
     setError(null);
     try {
       const value = await action();
+      if (selectedIdRef.current !== targetId) return null;
       setProfile(value);
       setVariant(value.variant);
       return value;
     } catch (err) {
-      setError(String(err));
+      if (selectedIdRef.current === targetId) setError(String(err));
       return null;
     } finally {
       setBusy(false);
@@ -205,6 +212,7 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
                     texture={profile?.textureDataUrl ?? null}
                     variant={variant}
                     scale={9}
+                    onFail={handleSkinLoadFail}
                     className="h-full min-h-[360px]"
                   />
                 </div>

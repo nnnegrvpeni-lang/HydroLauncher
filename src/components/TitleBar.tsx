@@ -290,7 +290,9 @@ export function TitleBar({ page, onNavigate, onQuickAddAccount }: TitleBarProps)
               variant="danger"
               onClick={() => {
                 if (pendingDelete) {
-                  void removeAccount(pendingDelete.id);
+                  void removeAccount(pendingDelete.id).catch((err) => {
+                    notify(localizeError(String(err), language), 'error');
+                  });
                   setPendingDelete(null);
                 }
               }}

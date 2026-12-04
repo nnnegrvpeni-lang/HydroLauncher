@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import { api, listenJobsUpdate, type DownloadJob, type JobStatus } from '../api';
+import { isJobCanceled } from '../i18n/errors';
 import { useEffectSync } from './useEffectSync';
+import { useInstancesStore } from './instancesStore';
 import { useNotifyStore } from './notifyStore';
 
 export const ACTIVE_JOB_STATUSES: JobStatus[] = [
@@ -116,15 +118,20 @@ export const useJobsStore = create<JobsState>((set, get) => ({
 
   retry: async (job) => {
     if (!job.retry) return;
-    // Старая запись больше не нужна: новая появится по событию из бэкенда.
-    void get().dismiss(job.id);
+    // Прячем старую запись на время повтора, но с диска удаляем только после успеха retryJob.
+    set((state) => ({ jobs: state.jobs.filter((item) => item.id !== job.id) }));
     try {
       await api.retryJob(job);
+      void api.dismissJob(job.id).catch(() => undefined);
+      if (job.kind === 'modpack' || job.kind === 'import') {
+        void useInstancesStore.getState().load();
+      }
     } catch (err) {
       const text = String(err);
-      if (!text.includes('отменена')) {
+      if (!isJobCanceled(text)) {
         useNotifyStore.getState().push(text, 'error');
       }
+      void get().load();
     }
   },
 }));

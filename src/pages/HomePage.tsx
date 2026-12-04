@@ -26,8 +26,10 @@ import { Button } from '../components/ui/Button';
 import { useAccountsStore } from '../stores/accountsStore';
 import { useInstancesStore } from '../stores/instancesStore';
 import { useLaunchStore } from '../stores/launchStore';
+import { useNotifyStore } from '../stores/notifyStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useI18n } from '../i18n';
+import { localizeError } from '../i18n/errors';
 import { cn } from '../utils/cn';
 import { buildDockInstances, pickRecent } from '../utils/dock';
 import { formatMemory, formatPlayTime } from '../utils/format';
@@ -73,6 +75,7 @@ export function HomePage({
 
   const settings = useSettingsStore((s) => s.settings);
   const systemInfo = useSettingsStore((s) => s.systemInfo);
+  const notify = useNotifyStore((s) => s.push);
   const { t, tf, language } = useI18n();
 
   const logsByInstance = useLaunchStore((s) => s.logsByInstance);
@@ -99,6 +102,9 @@ export function HomePage({
   const featuredBusyOrRunning = qpFeaturedState !== 'idle';
 
   useEffect(() => {
+    setQuickPlay({ worlds: [], servers: [] });
+    setServerStatus({});
+    setAddingServer(false);
     if (!featuredId) return;
     let cancelled = false;
     api
@@ -159,15 +165,19 @@ export function HomePage({
       setServerName('');
       setServerAddress('');
       setAddingServer(false);
-    } catch {
-      // Ошибка отобразится при необходимости
+    } catch (err) {
+      notify(localizeError(String(err), language), 'error');
     }
   };
 
   const handleRemoveQuickServer = async (serverId: string) => {
     if (!featuredId) return;
-    const servers = await api.removeQuickServer(featuredId, serverId);
-    setQuickPlay((prev) => ({ ...prev, servers }));
+    try {
+      const servers = await api.removeQuickServer(featuredId, serverId);
+      setQuickPlay((prev) => ({ ...prev, servers }));
+    } catch (err) {
+      notify(localizeError(String(err), language), 'error');
+    }
   };
 
   const handleToggleFavoriteServer = async (serverId: string) => {
@@ -288,7 +298,9 @@ export function HomePage({
   const adjustMemory = (deltaMb: number) => {
     const next = Math.max(512, Math.min(maxMemoryMb, featuredMem + deltaMb));
     if (next !== featuredMem) {
-      void update(featured.id, { memoryMbOverride: next });
+      void update(featured.id, { memoryMbOverride: next }).catch((err) => {
+        notify(localizeError(String(err), language), 'error');
+      });
     }
   };
 
@@ -314,7 +326,7 @@ export function HomePage({
 
         {/* Верхний плавающий HUD: слева миры/серверы без рамки (только если есть), справа RAM */}
         <div className="relative z-10 flex items-start justify-between gap-4 px-7 pt-5 lg:px-10">
-          {quickPlay.servers.length > 0 || quickPlay.worlds.length > 0 ? (
+          {quickPlay.servers.length > 0 || quickPlay.worlds.length > 0 || addingServer ? (
             <div className="w-[300px] space-y-1 rounded-[13px] border border-line bg-surface/80 p-1.5 shadow-[inset_0_1px_0_var(--rim)]">
               {sortedServers.map((srv) => {
                 const status = serverStatus[srv.id];
@@ -493,7 +505,14 @@ export function HomePage({
               </div>
             </div>
           ) : (
-            <div />
+            <button
+              type="button"
+              onClick={() => setAddingServer(true)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-[10px] border border-line bg-surface/75 px-3 text-xs font-medium text-muted shadow-[inset_0_1px_0_var(--rim)] transition-colors hover:border-line-strong hover:text-ink"
+            >
+              <Plus size={12} />
+              {t('Добавить сервер')}
+            </button>
           )}
 
           {featured.engine !== 'horizon' && (
@@ -507,7 +526,11 @@ export function HomePage({
                 return (
                   <button
                     key={preset}
-                    onClick={() => void update(featured.id, { memoryMbOverride: preset })}
+                    onClick={() =>
+                      void update(featured.id, { memoryMbOverride: preset }).catch((err) => {
+                        notify(localizeError(String(err), language), 'error');
+                      })
+                    }
                     className={cn(
                       'flex h-6.5 items-center justify-center rounded-[7px] px-2.5 font-mono text-[11px] font-medium transition-all',
                       active

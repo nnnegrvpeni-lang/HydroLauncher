@@ -17,21 +17,28 @@ export function QuickAccountModal({ open, onClose }: QuickAccountModalProps) {
   const { t, language } = useI18n();
   const [username, setUsername] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
   const [microsoftBusy, setMicrosoftBusy] = useState(false);
 
   const reset = () => {
     setUsername('');
     setError(null);
+    setCreating(false);
     setMicrosoftBusy(false);
   };
 
   const submit = async () => {
+    if (!username.trim() || creating || microsoftBusy) return;
+    setCreating(true);
+    setError(null);
     try {
       await create(username);
       reset();
       onClose();
     } catch (err) {
       setError(String(err));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -60,13 +67,19 @@ export function QuickAccountModal({ open, onClose }: QuickAccountModalProps) {
       }}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              reset();
+              onClose();
+            }}
+          >
             {t('Отмена')}
           </Button>
           <Button
             variant="primary"
             onClick={() => void submit()}
-            disabled={!username.trim()}
+            disabled={!username.trim() || creating || microsoftBusy}
           >
             {t('Создать')}
           </Button>

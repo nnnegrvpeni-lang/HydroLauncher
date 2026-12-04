@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, Download, FileArchive, FolderOpen, Loader2, Palette, Search } from 'lucide-react';
+import { Download, FileArchive, FolderOpen, Loader2, Palette, Search } from 'lucide-react';
 import {
   api,
   type EngineKind,
@@ -24,8 +24,11 @@ import { InstanceIcon } from './InstanceIcon';
 import { InstanceIconEditorModal } from './InstanceIconEditorModal';
 import { Button } from './ui/Button';
 import { Modal } from './ui/Modal';
+import { SelectMenu } from './ui/SelectMenu';
 
 type CreateTab = 'custom' | 'modpack' | 'import';
+
+const HORIZON_MC_VERSION = '26.3';
 
 const ENGINE_OPTIONS: Array<{ value: EngineKind; label: string }> = [
   { value: 'java', label: 'Java Edition' },
@@ -67,9 +70,11 @@ export function CreateInstanceModal({
   // Подготовка идёт в фоне и не должна отменять уже созданную сборку:
   // сообщаем об ошибке, чтобы она не потерялась молча.
   const reportPrepareFailure = (err: unknown) => {
+    const text = String(err);
+    if (isJobCanceled(text)) return;
     notify(
       tf('Не удалось подготовить сборку: {error}', {
-        error: localizeError(String(err), language),
+        error: localizeError(text, language),
       }),
       'error',
     );
@@ -104,14 +109,32 @@ export function CreateInstanceModal({
   const [loaderVersions, setLoaderVersions] = useState<string[]>([]);
   const [loaderVersion, setLoaderVersion] = useState<string>('');
   const [loaderVersionsLoading, setLoaderVersionsLoading] = useState(false);
-  const [loaderDropdownOpen, setLoaderDropdownOpen] = useState(false);
-  const loaderDropdownRef = useRef<HTMLDivElement>(null);
+  const [loadedLoaderKey, setLoadedLoaderKey] = useState('');
+  const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [iconConfig, setIconConfig] = useState<InstanceIconConfig>(() => randomInstanceIcon());
   const [iconEditorOpen, setIconEditorOpen] = useState(false);
+  const openRef = useRef(open);
+  openRef.current = open;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setTab('custom');
+      setName('');
+      setVersionQuery('');
+      setEngine('java');
+      setLoader('vanilla');
+      setLoaderVersions([]);
+      setLoaderVersion('');
+      setLoaderVersionsLoading(false);
+      setLoadedLoaderKey('');
+      setPackQuery('');
+      setMrpackPath('');
+      setImportName('');
+      setError(null);
+      setIconEditorOpen(false);
+      return;
+    }
     setIconConfig(randomInstanceIcon());
     setIconEditorOpen(false);
   }, [open]);
@@ -233,20 +256,27 @@ export function CreateInstanceModal({
     if (engine === 'horizon') {
       setLoaderVersions([]);
       setLoaderVersion('');
+      setLoaderVersionsLoading(false);
+      setLoadedLoaderKey('');
       void ensureHorizonReleases();
       return;
     }
     if (loader === 'vanilla' || !selectedVersion) {
       setLoaderVersions([]);
       setLoaderVersion('');
+      setLoaderVersionsLoading(false);
+      setLoadedLoaderKey('');
       return;
     }
+    const key = `${loader}:${selectedVersion}`;
     let active = true;
     setLoaderVersionsLoading(true);
     setLoaderVersion('');
     ensureLoaderVersions(loader, selectedVersion)
       .then((list) => {
-        if (active) setLoaderVersions(list);
+        if (!active) return;
+        setLoaderVersions(list);
+        setLoadedLoaderKey(key);
       })
       .finally(() => {
         if (active) setLoaderVersionsLoading(false);
@@ -256,18 +286,9 @@ export function CreateInstanceModal({
     };
   }, [open, tab, engine, loader, selectedVersion, ensureLoaderVersions, ensureHorizonReleases]);
 
-  useEffect(() => {
-    if (!loaderDropdownOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (loaderDropdownRef.current && !loaderDropdownRef.current.contains(e.target as Node)) {
-        setLoaderDropdownOpen(false);
-      }
-    };
-    window.addEventListener('mousedown', onDown);
-    return () => window.removeEventListener('mousedown', onDown);
-  }, [loaderDropdownOpen]);
-
   const submitCustom = async () => {
+    if (creating) return;
+    setCreating(true);
     try {
       setError(null);
       const created = await create({
@@ -289,6 +310,8 @@ export function CreateInstanceModal({
       onClose();
     } catch (err) {
       setError(String(err));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -298,11 +321,16 @@ export function CreateInstanceModal({
     try {
       const created = await api.installModrinthModpack(hit.projectId);
       await loadInstances();
+      useInstancesStore
+        .getState()
+        .handleState({ instanceId: created.id, state: 'preparing', exitCode: null });
       void api.prepareInstance(created.id).catch(reportPrepareFailure);
-      onCreated?.(created.id);
-      onClose();
+      if (openRef.current) {
+        onCreated?.(created.id);
+        onClose();
+      }
     } catch (err) {
-      if (!isJobCanceled(String(err))) setError(String(err));
+      if (openRef.current && !isJobCanceled(String(err))) setError(String(err));
     } finally {
       setInstallingPackId(null);
     }
@@ -328,13 +356,18 @@ export function CreateInstanceModal({
         importName.trim() || undefined,
       );
       await loadInstances();
+      useInstancesStore
+        .getState()
+        .handleState({ instanceId: created.id, state: 'preparing', exitCode: null });
       void api.prepareInstance(created.id).catch(reportPrepareFailure);
       setMrpackPath('');
       setImportName('');
-      onCreated?.(created.id);
-      onClose();
+      if (openRef.current) {
+        onCreated?.(created.id);
+        onClose();
+      }
     } catch (err) {
-      if (!isJobCanceled(String(err))) setError(String(err));
+      if (openRef.current && !isJobCanceled(String(err))) setError(String(err));
     } finally {
       setImporting(false);
     }
@@ -347,10 +380,12 @@ export function CreateInstanceModal({
     .filter((v) => v.id.toLowerCase().includes(versionQuery.trim().toLowerCase()))
     .slice(0, 80);
 
+  const currentLoaderKey = `${loader}:${selectedVersion}`;
   const loaderUnavailable =
     engine === 'java' &&
     loader !== 'vanilla' &&
     !loaderVersionsLoading &&
+    loadedLoaderKey === currentLoaderKey &&
     loaderVersions.length === 0;
 
   return (
@@ -369,8 +404,9 @@ export function CreateInstanceModal({
             <Button
               variant="accent"
               onClick={() => void submitCustom()}
-              disabled={!name.trim() || !selectedVersion || loaderUnavailable}
+              disabled={!name.trim() || !selectedVersion || loaderUnavailable || creating}
             >
+              {creating && <Loader2 size={13} className="animate-spin" />}
               {t('Создать')}
             </Button>
           </>
@@ -476,8 +512,8 @@ export function CreateInstanceModal({
                       setEngine(option.value);
                       if (option.value === 'horizon') {
                         setLoader('vanilla');
-                        setSelectedVersion('26.3');
-                      } else if (selectedVersion === '26.3' && allVersions.length > 0) {
+                        setSelectedVersion(HORIZON_MC_VERSION);
+                      } else if (selectedVersion === HORIZON_MC_VERSION && allVersions.length > 0) {
                         setSelectedVersion(
                           allVersions.find((v) => v.type === 'release')?.id ?? allVersions[0].id,
                         );
@@ -501,11 +537,14 @@ export function CreateInstanceModal({
               <div className="rounded-[10px] border border-line bg-bg-well/70 p-4 text-xs leading-relaxed text-muted">
                 <div className="flex items-center justify-between text-ink">
                   <span className="font-medium">{t('Нативный движок Horizon (Rust)')}</span>
-                  <span className="font-mono text-[11px] text-muted">Minecraft 26.3</span>
+                  <span className="font-mono text-[11px] text-muted">
+                    Minecraft {HORIZON_MC_VERSION}
+                  </span>
                 </div>
                 <p className="mt-2">
-                  {t(
-                    'Запускается нативно без JVM. После создания сборки лаунчер скачает бинарники Horizon с GitHub и подготовит ресурсы официального клиента 26.3.',
+                  {tf(
+                    'Запускается нативно без JVM. После создания сборки лаунчер скачает бинарники Horizon с GitHub и подготовит ресурсы официального клиента {version}.',
+                    { version: HORIZON_MC_VERSION },
                   )}
                 </p>
               </div>
@@ -521,61 +560,25 @@ export function CreateInstanceModal({
                         : ''}
                   </span>
                 </div>
-                <div ref={loaderDropdownRef} className="relative">
-                  <button
-                    type="button"
-                    onClick={() => setLoaderDropdownOpen((v) => !v)}
-                    className="hl-input flex items-center justify-between text-left text-xs"
-                  >
-                    <span className="truncate font-mono">
-                      {horizonReleasesLoading && horizonReleases.length === 0
-                        ? t('Загрузка релизов Horizon…')
-                        : loaderVersion
-                          ? horizonReleases.find((r) => r.tagName === loaderVersion)?.name ??
-                            loaderVersion
-                          : t('Авто (последний nightly)')}
-                    </span>
-                    <ChevronDown size={13} className="shrink-0 text-muted" />
-                  </button>
-                  {loaderDropdownOpen && (
-                    <div className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-44 overflow-y-auto rounded-[8px] border border-line-strong bg-surface p-1 shadow-xl">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLoaderVersion('');
-                          setLoaderDropdownOpen(false);
-                        }}
-                        className={cn(
-                          'flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors',
-                          loaderVersion === ''
-                            ? 'bg-surface-2 font-medium text-ink'
-                            : 'text-muted hover:bg-surface-2/60 hover:text-ink',
-                        )}
-                      >
-                        <span>{t('Авто (последний nightly)')}</span>
-                      </button>
-                      {horizonReleases.map((rel) => (
-                        <button
-                          key={rel.tagName}
-                          type="button"
-                          onClick={() => {
-                            setLoaderVersion(rel.tagName);
-                            setLoaderDropdownOpen(false);
-                          }}
-                          className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors',
-                            loaderVersion === rel.tagName
-                              ? 'bg-surface-2 font-medium text-ink'
-                              : 'text-muted hover:bg-surface-2/60 hover:text-ink',
-                          )}
-                        >
-                          <span className="truncate font-mono">{rel.tagName}</span>
-                          <span className="shrink-0 text-[11px] text-faint">{rel.name}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
+                <SelectMenu
+                  value={loaderVersion}
+                  onChange={setLoaderVersion}
+                  ariaLabel={t('Версия бинарников Horizon')}
+                  options={[
+                    {
+                      value: '',
+                      label:
+                        horizonReleasesLoading && horizonReleases.length === 0
+                          ? t('Загрузка релизов Horizon…')
+                          : t('Авто (последний nightly)'),
+                    },
+                    ...horizonReleases.map((rel) => ({
+                      value: rel.tagName,
+                      label: rel.tagName,
+                      hint: rel.name,
+                    })),
+                  ]}
+                />
               </div>
             </div>
           ) : (
@@ -613,63 +616,33 @@ export function CreateInstanceModal({
                           : t('Недоступно')}
                     </span>
                   </div>
-                  <div ref={loaderDropdownRef} className="relative">
-                    <button
-                      type="button"
-                      disabled={loaderVersionsLoading || loaderVersions.length === 0}
-                      onClick={() => setLoaderDropdownOpen((v) => !v)}
-                      className={cn(
-                        'hl-input flex items-center justify-between text-left text-xs',
-                        loaderUnavailable && 'border-danger/60 text-danger',
-                      )}
-                    >
-                      <span className="truncate font-mono">
-                        {loaderVersionsLoading
-                          ? t('Загрузка версий лоадера…')
-                          : loaderVersions.length === 0
-                            ? tf('Нет версий для {version}', { version: selectedVersion })
-                            : loaderVersion || tf('Авто ({version})', { version: loaderVersions[0] })}
-                      </span>
-                      <ChevronDown size={13} className="shrink-0 text-muted" />
-                    </button>
-                    {loaderDropdownOpen && loaderVersions.length > 0 && (
-                      <div className="absolute right-0 bottom-full left-0 z-20 mb-1 max-h-48 overflow-y-auto rounded-[9px] border border-line-strong bg-surface/96 p-1 shadow-xl backdrop-blur-2xl">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setLoaderVersion('');
-                            setLoaderDropdownOpen(false);
-                          }}
-                          className={cn(
-                            'flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors',
-                            loaderVersion === ''
-                              ? 'bg-surface-2 font-medium text-ink'
-                              : 'text-muted hover:bg-surface-2/60 hover:text-ink',
-                          )}
-                        >
-                          <span>{tf('Авто (последняя: {version})', { version: loaderVersions[0] })}</span>
-                        </button>
-                        {loaderVersions.map((lv) => (
-                          <button
-                            key={lv}
-                            type="button"
-                            onClick={() => {
-                              setLoaderVersion(lv);
-                              setLoaderDropdownOpen(false);
-                            }}
-                            className={cn(
-                              'flex w-full items-center justify-between rounded-[6px] px-2.5 py-1.5 text-left font-mono text-xs transition-colors',
-                              loaderVersion === lv
-                                ? 'bg-surface-2 font-medium text-ink'
-                                : 'text-muted hover:bg-surface-2/60 hover:text-ink',
-                            )}
-                          >
-                            <span>{lv}</span>
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <SelectMenu
+                    value={loaderVersion}
+                    onChange={setLoaderVersion}
+                    disabled={loaderVersionsLoading || loaderVersions.length === 0}
+                    ariaLabel={t('Версия модлоадера')}
+                    className={cn(loaderUnavailable && 'rounded-[8px] ring-1 ring-danger/60')}
+                    options={
+                      loaderVersionsLoading
+                        ? [{ value: '', label: t('Загрузка версий лоадера…') }]
+                        : loaderVersions.length === 0
+                          ? [
+                              {
+                                value: '',
+                                label: tf('Нет версий для {version}', { version: selectedVersion }),
+                              },
+                            ]
+                          : [
+                              {
+                                value: '',
+                                label: tf('Авто (последняя: {version})', {
+                                  version: loaderVersions[0],
+                                }),
+                              },
+                              ...loaderVersions.map((lv) => ({ value: lv, label: lv })),
+                            ]
+                    }
+                  />
                   {loaderUnavailable && (
                     <p className="mt-1.5 text-[11px] text-danger">
                       {tf(
