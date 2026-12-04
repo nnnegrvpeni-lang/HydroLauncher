@@ -121,7 +121,10 @@ export default function App() {
     try {
       for (const item of dropItems) {
         if (item.kind === 'modpack') await api.importMrpackFile(item.path);
-        else if (item.kind === 'instance' || item.kind === 'prism') await api.importDropInstance(item.path);
+        else if (item.kind === 'instance') {
+          if (item.isDir) await api.importDropInstance(item.path);
+          else await api.importInstanceArchive(item.path);
+        } else if (item.kind === 'prism') await api.importDropInstance(item.path);
         else if (['world', 'resourcepack', 'mod'].includes(item.kind)) {
           if (!dropTargetId) throw new Error(translate('Сначала выберите сборку'));
           await api.importDropContent(dropTargetId, item.path);

@@ -29,15 +29,16 @@ fn offline(latency_ms: u64) -> ServerStatus {
     }
 }
 
-fn write_varint(out: &mut Vec<u8>, mut value: i32) {
+fn write_varint(out: &mut Vec<u8>, value: i32) {
+    let mut raw = value as u32;
     loop {
-        let mut byte = (value & 0x7F) as u8;
-        value >>= 7;
-        if value != 0 {
+        let mut byte = (raw & 0x7F) as u8;
+        raw >>= 7;
+        if raw != 0 {
             byte |= 0x80;
         }
         out.push(byte);
-        if value == 0 {
+        if raw == 0 {
             break;
         }
     }
@@ -45,16 +46,16 @@ fn write_varint(out: &mut Vec<u8>, mut value: i32) {
 
 async fn read_varint<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<i32> {
     let mut result = 0i32;
-    let mut shift = 0;
+    let mut shift = 0u32;
     loop {
         let mut byte = [0u8; 1];
         reader.read_exact(&mut byte).await?;
-        result |= ((byte[0] & 0x7F) as i32) << shift;
+        result |= ((byte[0] & 0x7F) as i32).wrapping_shl(shift);
         if byte[0] & 0x80 == 0 {
             break;
         }
         shift += 7;
-        if shift > 35 {
+        if shift >= 35 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "слишком длинный VarInt",
@@ -244,7 +245,8 @@ pub async fn ping_server(address: &str) -> AppResult<ServerStatus> {
 
 #[cfg(test)]
 mod tests {
-    use super::{clean_motd, parse_address};
+    use super::{clean_motd, parse_address, read_varint, write_varint};
+    use std::io::Cursor;
 
     #[test]
     fn parses_server_addresses() {
@@ -267,5 +269,20 @@ mod tests {
     fn strips_minecraft_color_codes() {
         assert_eq!(clean_motd("§aHello §lworld").unwrap(), "Hello world");
         assert_eq!(clean_motd("   "), None);
+    }
+
+    #[tokio::test]
+    async fn varint_roundtrip_handles_negatives_and_rejects_overlong() {
+        for value in [0, 1, 127, 128, 25565, i32::MAX, -1, i32::MIN] {
+            let mut buf = Vec::new();
+            write_varint(&mut buf, value);
+            assert!(buf.len() <= 5);
+            let mut cursor = Cursor::new(buf);
+            assert_eq!(read_varint(&mut cursor).await.unwrap(), value);
+        }
+
+        let overlong = [0x80, 0x80, 0x80, 0x80, 0x80, 0x00];
+        let mut cursor = Cursor::new(overlong);
+        assert!(read_varint(&mut cursor).await.is_err());
     }
 }

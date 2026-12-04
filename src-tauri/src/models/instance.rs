@@ -47,7 +47,12 @@ pub(crate) fn default_background() -> String {
 /// архива увела бы запись файлов за пределы каталога лаунчера.
 pub fn sanitize_version_token(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains("..")
+    {
         return None;
     }
     if trimmed
@@ -150,4 +155,24 @@ pub struct UpdateInstanceRequest {
     pub icon: Option<String>,
     #[serde(default)]
     pub background: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitize_version_token;
+
+    #[test]
+    fn sanitize_version_token_blocks_traversal() {
+        assert_eq!(sanitize_version_token("1.21.4"), Some("1.21.4".into()));
+        assert_eq!(
+            sanitize_version_token("0.16.10+loom-1"),
+            Some("0.16.10+loom-1".into())
+        );
+        assert_eq!(sanitize_version_token("."), None);
+        assert_eq!(sanitize_version_token(".."), None);
+        assert_eq!(sanitize_version_token("1.20..1"), None);
+        assert_eq!(sanitize_version_token("../../evil"), None);
+        assert_eq!(sanitize_version_token("C:1.20.1"), None);
+        assert_eq!(sanitize_version_token(""), None);
+    }
 }

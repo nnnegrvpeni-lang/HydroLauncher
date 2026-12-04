@@ -275,17 +275,16 @@ impl JobsRegistry {
     }
 
     /// Поднимает историю с диска и помечает задачи, оборванные перезапуском.
-    /// Вызывается один раз при старте и лениво из команд на случай, если
-    /// настройки загрузились позже.
+    /// Переключается на новую папку, если пользователь изменил `data_dir`.
     pub async fn ensure_loaded(&self, data_dir: &Path) {
+        let path = AppPaths::jobs_file(data_dir);
         {
             let state = self.lock();
-            if state.loaded {
+            if state.loaded && state.store_path.as_ref() == Some(&path) {
                 return;
             }
         }
 
-        let path = AppPaths::jobs_file(data_dir);
         let persisted = match tokio::fs::read(&path).await {
             Ok(bytes) if !bytes.is_empty() => serde_json::from_slice::<Vec<JobRecord>>(&bytes).ok(),
             _ => None,
@@ -293,8 +292,17 @@ impl JobsRegistry {
 
         let snapshot = {
             let mut state = self.lock();
-            if state.loaded {
+            if state.loaded && state.store_path.as_ref() == Some(&path) {
                 return;
+            }
+            let switching_dir = state.loaded && state.store_path.as_ref() != Some(&path);
+            if switching_dir {
+                state.records.retain(|_, r| !r.status.is_terminal());
+                let active_order = std::mem::take(&mut state.order);
+                state.order = active_order
+                    .into_iter()
+                    .filter(|id| state.records.contains_key(id))
+                    .collect();
             }
             state.loaded = true;
             state.store_path = Some(path.clone());

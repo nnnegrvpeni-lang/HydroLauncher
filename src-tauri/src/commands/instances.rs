@@ -40,8 +40,9 @@ pub async fn delete_instance(
     instance_id: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
-        instance_service::delete_instance(&paths, &data_dir, &instance_id).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
+        instance_service::delete_instance(&paths, &data_dir, &instance.id).await
     })
     .await
 }
@@ -53,8 +54,9 @@ pub async fn duplicate_instance(
     instance_id: String,
 ) -> Result<Instance, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
-        instance_service::duplicate_instance(&paths, &data_dir, &instance_id).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
+        instance_service::duplicate_instance(&paths, &data_dir, &instance.id).await
     })
     .await
 }
@@ -72,9 +74,10 @@ pub async fn open_instance_folder(
     subfolder: Option<String>,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let target = match subfolder.as_deref() {
-        Some("mods") => paths.instance_mods_dir(&data_dir, &instance_id),
-        _ => paths.instance_game_dir(&data_dir, &instance_id),
+        Some("mods") => paths.instance_mods_dir(&data_dir, &instance.id),
+        _ => paths.instance_game_dir(&data_dir, &instance.id),
     };
     tokio::fs::create_dir_all(&target).await?;
 
@@ -153,8 +156,9 @@ pub async fn get_instance_quick_play(
     instance_id: String,
 ) -> Result<InstanceQuickPlay, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let saves_dir = paths
-        .instance_game_dir(&data_dir, &instance_id)
+        .instance_game_dir(&data_dir, &instance.id)
         .join("saves");
 
     let mut worlds: Vec<QuickPlayWorld> = Vec::new();
@@ -223,8 +227,9 @@ pub async fn add_quick_server(
     };
 
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let servers_path = paths
-        .instance_dir(&data_dir, &instance_id)
+        .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
     let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
         .await
@@ -250,8 +255,9 @@ pub async fn remove_quick_server(
     server_id: String,
 ) -> Result<Vec<QuickPlayServer>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let servers_path = paths
-        .instance_dir(&data_dir, &instance_id)
+        .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
     let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
         .await
@@ -268,8 +274,9 @@ pub async fn toggle_quick_server_favorite(
     server_id: String,
 ) -> Result<Vec<QuickPlayServer>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let servers_path = paths
-        .instance_dir(&data_dir, &instance_id)
+        .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
     let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
         .await
@@ -296,8 +303,9 @@ pub async fn get_instance_screenshots(
     instance_id: String,
 ) -> Result<Vec<InstanceScreenshot>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let dir = paths
-        .instance_game_dir(&data_dir, &instance_id)
+        .instance_game_dir(&data_dir, &instance.id)
         .join("screenshots");
     if !dir.exists() {
         return Ok(Vec::new());
@@ -357,19 +365,15 @@ pub async fn delete_instance_screenshot(
     instance_id: String,
     file_name: String,
 ) -> Result<(), AppError> {
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-    {
-        return Err(AppError::Validation("Некорректное имя файла".into()));
-    }
+    let safe_file_name =
+        crate::storage::paths::validate_single_segment(&file_name, "Некорректное имя файла")?;
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let target = paths
-        .instance_game_dir(&data_dir, &instance_id)
+        .instance_game_dir(&data_dir, &instance.id)
         .join("screenshots")
-        .join(&file_name);
-    if target.exists() {
+        .join(&safe_file_name);
+    if target.is_file() {
         tokio::fs::remove_file(target).await?;
     }
     Ok(())
@@ -381,19 +385,25 @@ pub async fn open_screenshot_file(
     instance_id: String,
     file_name: String,
 ) -> Result<(), AppError> {
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
+    let safe_file_name =
+        crate::storage::paths::validate_single_segment(&file_name, "Некорректное имя файла")?;
+    let lower = safe_file_name.to_ascii_lowercase();
+    if !(lower.ends_with(".png")
+        || lower.ends_with(".jpg")
+        || lower.ends_with(".jpeg")
+        || lower.ends_with(".webp"))
     {
-        return Err(AppError::Validation("Некорректное имя файла".into()));
+        return Err(AppError::Validation(
+            "Можно открывать только изображения (.png, .jpg, .webp)".into(),
+        ));
     }
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     let target = paths
-        .instance_game_dir(&data_dir, &instance_id)
+        .instance_game_dir(&data_dir, &instance.id)
         .join("screenshots")
-        .join(&file_name);
-    if !target.exists() {
+        .join(&safe_file_name);
+    if !target.is_file() {
         return Err(AppError::NotFound("Скриншот не найден".into()));
     }
 
@@ -452,6 +462,8 @@ pub async fn list_instance_worlds(
     instance_id: String,
 ) -> Result<Vec<InstanceWorld>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    let instance_id = instance.id;
     let saves_dir = paths
         .instance_game_dir(&data_dir, &instance_id)
         .join("saves");
@@ -538,11 +550,12 @@ pub async fn backup_instance_world(
     folder_name: String,
 ) -> Result<crate::services::world_backup_service::WorldBackupEntry, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
         crate::services::world_backup_service::backup_world(
             &paths,
             &data_dir,
-            &instance_id,
+            &instance.id,
             &folder_name,
         )
         .await
@@ -556,7 +569,8 @@ pub async fn list_world_backups(
     instance_id: String,
 ) -> Result<Vec<crate::services::world_backup_service::WorldBackupEntry>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    crate::services::world_backup_service::list_backups(&paths, &data_dir, &instance_id).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    crate::services::world_backup_service::list_backups(&paths, &data_dir, &instance.id).await
 }
 
 #[tauri::command]
@@ -568,11 +582,12 @@ pub async fn restore_world_backup(
     file_name: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
         crate::services::world_backup_service::restore_backup(
             &paths,
             &data_dir,
-            &instance_id,
+            &instance.id,
             &folder_name,
             &file_name,
         )
@@ -590,11 +605,12 @@ pub async fn delete_world_backup(
     file_name: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
         crate::services::world_backup_service::delete_backup(
             &paths,
             &data_dir,
-            &instance_id,
+            &instance.id,
             &folder_name,
             &file_name,
         )
@@ -611,10 +627,11 @@ pub async fn delete_instance_world(
     folder_name: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
         let folder = crate::services::world_backup_service::validate_world_folder(&folder_name)?;
         let saves_dir = paths
-            .instance_game_dir(&data_dir, &instance_id)
+            .instance_game_dir(&data_dir, &instance.id)
             .join("saves");
         let target = saves_dir.join(&folder);
         if !target.is_dir() {
@@ -624,7 +641,7 @@ pub async fn delete_instance_world(
         // Сбрасываем кэш размеров: записи удалённого мира больше не нужны.
         let _ = tokio::fs::remove_file(
             paths
-                .instance_dir(&data_dir, &instance_id)
+                .instance_dir(&data_dir, &instance.id)
                 .join("worlds-cache.json"),
         )
         .await;
@@ -687,7 +704,8 @@ pub async fn read_instance_log(
     max_lines: Option<usize>,
 ) -> Result<Vec<String>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let path = instance_latest_log(&paths, &data_dir, &instance_id);
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    let path = instance_latest_log(&paths, &data_dir, &instance.id);
     let limit = max_lines.unwrap_or(200).clamp(1, 5000);
     read_log_tail(&path, limit).await
 }
@@ -698,7 +716,8 @@ pub async fn open_instance_log(
     instance_id: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let target = instance_latest_log(&paths, &data_dir, &instance_id);
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    let target = instance_latest_log(&paths, &data_dir, &instance.id);
     if !target.is_file() {
         return Err(AppError::NotFound(
             "Лог ещё не создан: запустите игру".into(),
@@ -734,14 +753,10 @@ pub async fn export_instance_archive(
     registry: State<'_, crate::services::launch_service::LaunchRegistry>,
     instance_id: String,
 ) -> Result<Option<crate::services::instance_archive_service::ExportedInstanceArchive>, AppError> {
-    // Проверяем занятость до диалога, а сам архив пишем под резервом слота.
-    shared::ensure_instance_idle(&registry, &instance_id).await?;
+    // Проверяем существование и занятость до диалога, а архив пишем под резервом слота.
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instance = instance_service::load_instances(&paths, &data_dir)
-        .await?
-        .into_iter()
-        .find(|item| item.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::ensure_instance_idle(&registry, &instance.id).await?;
 
     let default_name = format!("{}.zip", safe_export_name(&instance.name));
     let Some(target) = rfd::FileDialog::new()

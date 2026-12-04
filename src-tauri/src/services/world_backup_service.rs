@@ -22,25 +22,15 @@ pub fn backups_root(paths: &AppPaths, data_dir: &Path, instance_id: &str) -> Pat
 
 /// Проверяет имя папки мира: без разделителей и переходов вверх.
 pub fn validate_world_folder(folder: &str) -> AppResult<String> {
-    let name = folder.trim();
-    if name.is_empty()
-        || name == "."
-        || name == ".."
-        || name.contains(['/', '\\'])
-        || name.contains('\0')
-    {
-        return Err(AppError::Validation("Некорректное имя мира".into()));
-    }
-    Ok(name.to_string())
+    crate::storage::paths::validate_single_segment(folder, "Некорректное имя мира")
 }
 
 fn validate_backup_file(file_name: &str) -> AppResult<()> {
-    let name = file_name.trim();
-    if !name.ends_with(".zip")
-        || name.contains(['/', '\\'])
-        || name.contains("..")
-        || name.contains('\0')
-    {
+    let safe = crate::storage::paths::validate_single_segment(
+        file_name,
+        "Некорректное имя резервной копии",
+    )?;
+    if !safe.ends_with(".zip") {
         return Err(AppError::Validation(
             "Некорректное имя резервной копии".into(),
         ));
@@ -409,8 +399,13 @@ fn zip_directory(source: &Path, target: &Path) -> Result<(), AppError> {
 }
 
 fn extract_world_zip(source: &Path, dest: &Path) -> Result<(), AppError> {
+    const MAX_RESTORE_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+    const MAX_RESTORE_ENTRIES: usize = 200_000;
+
     let file = std::fs::File::open(source)?;
     let mut archive = zip::ZipArchive::new(file)?;
+    let mut total_bytes = 0u64;
+    let mut written_entries = 0usize;
 
     // `enclosed_name` отбрасывает абсолютные пути и `..`, защищая от zip-slip.
     for index in 0..archive.len() {
@@ -424,18 +419,30 @@ fn extract_world_zip(source: &Path, dest: &Path) -> Result<(), AppError> {
             std::fs::create_dir_all(&out_path)?;
             continue;
         }
-        if entry
-            .unix_mode()
-            .map(|mode| mode & 0o170000 == 0o120000)
-            .unwrap_or(false)
-        {
+        if crate::storage::archive::is_zip_symlink(&entry) {
             continue;
+        }
+        written_entries += 1;
+        if written_entries > MAX_RESTORE_ENTRIES {
+            return Err(AppError::Validation(
+                "В резервной копии слишком много файлов".into(),
+            ));
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+        let remaining = MAX_RESTORE_BYTES.saturating_sub(total_bytes);
+        let written = crate::storage::archive::copy_bounded(
+            &mut entry,
+            &mut out_file,
+            remaining,
+            "Резервная копия больше допустимого размера",
+        )
+        .inspect_err(|_| {
+            drop(std::fs::remove_file(&out_path));
+        })?;
+        total_bytes = total_bytes.saturating_add(written);
     }
 
     Ok(())
@@ -566,10 +573,14 @@ mod tests {
     fn validates_world_folder_names() {
         assert!(validate_world_folder("Мир 1").is_ok());
         assert!(validate_world_folder("world_2026").is_ok());
+        assert!(validate_world_folder("world..save").is_ok());
         assert!(validate_world_folder("").is_err());
+        assert!(validate_world_folder(".").is_err());
         assert!(validate_world_folder("..").is_err());
         assert!(validate_world_folder("a/b").is_err());
         assert!(validate_world_folder("a\\b").is_err());
+        assert!(validate_world_folder("C:world").is_err());
+        assert!(validate_world_folder("world:ads").is_err());
     }
 
     #[test]

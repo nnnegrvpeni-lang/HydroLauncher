@@ -827,13 +827,8 @@ pub async fn remove_installed_mod(
     instance_id: &str,
     file_name: &str,
 ) -> AppResult<()> {
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-    {
-        return Err(AppError::Validation("Некорректное имя файла мода".into()));
-    }
+    let safe_file_name =
+        crate::storage::paths::validate_single_segment(file_name, "Некорректное имя файла мода")?;
 
     for dir in [
         paths.instance_mods_dir(data_dir, instance_id),
@@ -842,7 +837,7 @@ pub async fn remove_installed_mod(
         paths.instance_shaderpacks_dir(data_dir, instance_id),
         paths.instance_resourcepacks_dir(data_dir, instance_id),
     ] {
-        let target = dir.join(file_name);
+        let target = dir.join(&safe_file_name);
         if target.exists() {
             tokio::fs::remove_file(target).await?;
         }
@@ -857,7 +852,7 @@ pub async fn remove_installed_mod(
             crate::storage::json_store::read_json_or_default(&meta_path)
                 .await
                 .unwrap_or_default();
-        meta_list.retain(|m| m.file_name != file_name);
+        meta_list.retain(|m| m.file_name != safe_file_name);
         crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
     }
 
@@ -870,18 +865,13 @@ pub async fn toggle_installed_mod(
     instance_id: &str,
     file_name: &str,
 ) -> AppResult<String> {
-    if file_name.is_empty()
-        || file_name.contains('/')
-        || file_name.contains('\\')
-        || file_name.contains("..")
-    {
-        return Err(AppError::Validation("Некорректное имя файла мода".into()));
-    }
+    let safe_file_name =
+        crate::storage::paths::validate_single_segment(file_name, "Некорректное имя файла мода")?;
 
-    let new_name = if let Some(stripped) = file_name.strip_suffix(".disabled") {
+    let new_name = if let Some(stripped) = safe_file_name.strip_suffix(".disabled") {
         stripped.to_string()
     } else {
-        format!("{file_name}.disabled")
+        format!("{safe_file_name}.disabled")
     };
 
     let mut renamed = false;
@@ -891,7 +881,7 @@ pub async fn toggle_installed_mod(
         paths.instance_shaderpacks_dir(data_dir, instance_id),
         paths.instance_resourcepacks_dir(data_dir, instance_id),
     ] {
-        let src = dir.join(file_name);
+        let src = dir.join(&safe_file_name);
         if src.exists() {
             let dst = dir.join(&new_name);
             tokio::fs::rename(&src, &dst).await?;
@@ -901,7 +891,9 @@ pub async fn toggle_installed_mod(
     }
 
     if !renamed {
-        return Err(AppError::NotFound(format!("Файл {file_name} не найден")));
+        return Err(AppError::NotFound(format!(
+            "Файл {safe_file_name} не найден"
+        )));
     }
 
     let meta_path = paths
@@ -914,7 +906,7 @@ pub async fn toggle_installed_mod(
                 .await
                 .unwrap_or_default();
         for m in &mut meta_list {
-            if m.file_name == file_name {
+            if m.file_name == safe_file_name {
                 m.file_name = new_name.clone();
             }
         }
@@ -1196,70 +1188,13 @@ async fn install_mrpack_from_bytes(
         return Err(err.into());
     }
 
-    // Распаковываем overrides/ и client-overrides/
+    // Распаковываем overrides/, затем client-overrides/ (клиентские имеют приоритет)
     crate::services::jobs::checkpoint().await?;
     crate::services::jobs::progress(10.0, "Распаковка файлов сборки…");
     let bytes_clone = bytes;
     let game_dir_clone = game_dir.clone();
-    let overrides_result = tokio::task::spawn_blocking(move || -> AppResult<()> {
-        // Защита от zip-бомбы: модпак не должен уметь заполнить диск.
-        const MAX_OVERRIDE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-        const MAX_OVERRIDE_ENTRIES: usize = 20_000;
-
-        let cursor = std::io::Cursor::new(&bytes_clone);
-        let mut archive = zip::ZipArchive::new(cursor)?;
-        let mut total_bytes: u64 = 0;
-        let mut written_entries: usize = 0;
-
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i)?;
-            if entry.is_dir() {
-                continue;
-            }
-
-            // enclosed_name отсекает абсолютные пути и `..`: на Windows без
-            // этого `join` с путём вида `C:/...` писал бы мимо папки сборки.
-            let Some(path) = entry.enclosed_name() else {
-                continue;
-            };
-            let relative = match path
-                .strip_prefix("overrides")
-                .or_else(|_| path.strip_prefix("client-overrides"))
-            {
-                Ok(value) => value,
-                Err(_) => continue,
-            };
-            if relative.as_os_str().is_empty() {
-                continue;
-            }
-            if !relative
-                .components()
-                .all(|component| matches!(component, std::path::Component::Normal(_)))
-            {
-                continue;
-            }
-
-            written_entries += 1;
-            if written_entries > MAX_OVERRIDE_ENTRIES {
-                return Err(AppError::Validation(
-                    "В архиве модпака слишком много файлов".into(),
-                ));
-            }
-            total_bytes = total_bytes.saturating_add(entry.size());
-            if total_bytes > MAX_OVERRIDE_BYTES {
-                return Err(AppError::Validation(
-                    "Архив модпака больше допустимого размера".into(),
-                ));
-            }
-
-            let out_path = game_dir_clone.join(relative);
-            if let Some(parent) = out_path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            let mut out = std::fs::File::create(&out_path)?;
-            std::io::copy(&mut entry, &mut out)?;
-        }
-        Ok(())
+    let overrides_result = tokio::task::spawn_blocking(move || {
+        extract_mrpack_overrides(&bytes_clone, &game_dir_clone)
     })
     .await
     .map_err(|e| AppError::Process(format!("Ошибка распаковки overrides: {e}")))?;
@@ -1616,7 +1551,7 @@ pub async fn install_local_mod(
 
 #[cfg(test)]
 mod tests {
-    use super::safe_mrpack_relative_path;
+    use super::{extract_mrpack_overrides, safe_mrpack_relative_path};
     use std::path::PathBuf;
 
     #[test]
@@ -1638,4 +1573,93 @@ mod tests {
             assert!(safe_mrpack_relative_path("C:/Windows/System32/drivers").is_none());
         }
     }
+
+    #[test]
+    fn client_overrides_take_precedence_over_overrides_regardless_of_zip_order() {
+        use std::io::Write;
+        let mut raw = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut raw);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            // Специально кладём client-overrides раньше overrides в архиве.
+            zip.start_file("client-overrides/config/a.txt", opts)
+                .unwrap();
+            zip.write_all(b"client").unwrap();
+            zip.start_file("overrides/config/a.txt", opts).unwrap();
+            zip.write_all(b"base").unwrap();
+            zip.start_file("overrides/config/b.txt", opts).unwrap();
+            zip.write_all(b"only-base").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let dir = std::env::temp_dir().join(format!("hydro-mrpack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        extract_mrpack_overrides(&raw, &dir).unwrap();
+
+        assert_eq!(std::fs::read(dir.join("config/a.txt")).unwrap(), b"client");
+        assert_eq!(
+            std::fs::read(dir.join("config/b.txt")).unwrap(),
+            b"only-base"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn extract_mrpack_overrides(bytes: &[u8], game_dir: &Path) -> AppResult<()> {
+    // Защита от zip-бомбы: модпак не должен уметь заполнить диск.
+    const MAX_OVERRIDE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+    const MAX_OVERRIDE_ENTRIES: usize = 20_000;
+
+    let cursor = std::io::Cursor::new(bytes);
+    let mut archive = zip::ZipArchive::new(cursor)?;
+    let mut total_bytes: u64 = 0;
+    let mut written_entries: usize = 0;
+
+    for prefix in ["overrides", "client-overrides"] {
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i)?;
+            if entry.is_dir() || crate::storage::archive::is_zip_symlink(&entry) {
+                continue;
+            }
+            let Some(path) = entry.enclosed_name() else {
+                continue;
+            };
+            let Ok(relative) = path.strip_prefix(prefix) else {
+                continue;
+            };
+            if relative.as_os_str().is_empty()
+                || !relative
+                    .components()
+                    .all(|component| matches!(component, std::path::Component::Normal(_)))
+            {
+                continue;
+            }
+
+            written_entries += 1;
+            if written_entries > MAX_OVERRIDE_ENTRIES {
+                return Err(AppError::Validation(
+                    "В архиве модпака слишком много файлов".into(),
+                ));
+            }
+
+            let out_path = game_dir.join(relative);
+            if let Some(parent) = out_path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            let mut out = std::fs::File::create(&out_path)?;
+            let remaining = MAX_OVERRIDE_BYTES.saturating_sub(total_bytes);
+            let written = crate::storage::archive::copy_bounded(
+                &mut entry,
+                &mut out,
+                remaining,
+                "Архив модпака больше допустимого размера",
+            )
+            .inspect_err(|_| {
+                drop(std::fs::remove_file(&out_path));
+            })?;
+            total_bytes = total_bytes.saturating_add(written);
+        }
+    }
+    Ok(())
 }

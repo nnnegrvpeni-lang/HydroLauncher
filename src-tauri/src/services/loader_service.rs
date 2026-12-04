@@ -537,7 +537,7 @@ async fn run_installer(
         2,
     );
     let client = crate::services::downloader::build_client()?;
-    downloader::download_file(&client, installer_url, &installer_path, None).await?;
+    downloader::download_file_fresh(&client, installer_url, &installer_path).await?;
 
     emit_progress(
         app,

@@ -317,7 +317,7 @@ pub async fn install_mod(
 
     // Пишем сразу на диск: ресурспак в сотни мегабайт не должен целиком
     // проходить через память, а временный файл подменяется атомарно.
-    crate::services::downloader::download_file(&client, &file.url, &dest, None).await?;
+    crate::services::downloader::download_file_fresh(&client, &file.url, &dest).await?;
 
     if let Some(expected_sha256) = &file.sha256 {
         let actual = crate::services::downloader::hash_file_sha256(&dest).await?;

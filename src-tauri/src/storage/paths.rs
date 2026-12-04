@@ -172,3 +172,53 @@ pub fn sanitize_tag(tag: &str) -> String {
         cleaned
     }
 }
+
+/// Проверяет, что строка является безопасным одиночным сегментом пути
+/// без разделителей, обхода вверх (`.` / `..`), префикса диска (`C:`) и NTFS ADS (`:`).
+pub fn validate_single_segment(value: &str, err_msg: &str) -> crate::error::AppResult<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains(['/', '\\', ':', '\0'])
+    {
+        return Err(crate::error::AppError::Validation(err_msg.into()));
+    }
+
+    let mut components = std::path::Path::new(trimmed).components();
+    match (components.next(), components.next()) {
+        (Some(std::path::Component::Normal(_)), None) => Ok(trimmed.to_string()),
+        _ => Err(crate::error::AppError::Validation(err_msg.into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_single_segment;
+
+    #[test]
+    fn validates_single_path_segments() {
+        assert_eq!(
+            validate_single_segment("mod..v2.jar", "bad").unwrap(),
+            "mod..v2.jar"
+        );
+        assert_eq!(validate_single_segment("Мир 1", "bad").unwrap(), "Мир 1");
+        for invalid in [
+            "",
+            "   ",
+            ".",
+            "..",
+            "../evil",
+            "a/b",
+            "a\\b",
+            "C:secret.jar",
+            "file.txt:stream",
+            "a\0b",
+        ] {
+            assert!(
+                validate_single_segment(invalid, "bad").is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+    }
+}

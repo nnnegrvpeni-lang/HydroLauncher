@@ -22,6 +22,7 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<AppSettings, App
 pub async fn save_settings_cmd(
     state: State<'_, AppState>,
     registry: State<'_, crate::services::launch_service::LaunchRegistry>,
+    jobs: State<'_, crate::services::jobs::JobsRegistry>,
     settings: AppSettings,
 ) -> Result<AppSettings, AppError> {
     let paths = AppPaths::discover()?;
@@ -54,6 +55,8 @@ pub async fn save_settings_cmd(
         let mut current = state.settings.lock().await;
         *current = Some(saved.clone());
     }
+    jobs.ensure_loaded(std::path::Path::new(&saved.data_dir))
+        .await;
     Ok(saved)
 }
 

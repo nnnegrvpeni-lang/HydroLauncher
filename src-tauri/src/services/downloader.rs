@@ -85,7 +85,14 @@ pub async fn get_with_retry(client: &Client, url: &str) -> AppResult<Response> {
                 {
                     return Err(rate_limit_error());
                 }
-                return Err(response.error_for_status().unwrap_err().into());
+                return Err(match response.error_for_status() {
+                    Ok(unexpected) => AppError::Custom(format!(
+                        "Сетевая ошибка: сервер вернул HTTP {} для {}",
+                        unexpected.status(),
+                        url
+                    )),
+                    Err(err) => err.into(),
+                });
             }
             Err(err) => {
                 if is_retryable_error(&err) && attempt < MAX_ATTEMPTS {
@@ -165,13 +172,29 @@ pub async fn download_file(
     dest: &Path,
     expected_sha1: Option<&str>,
 ) -> AppResult<()> {
+    download_file_impl(client, url, dest, expected_sha1, false).await
+}
+
+/// Скачивает файл заново, не доверяя уже лежащей на диске копии (для архивов и
+/// обновлений без известного SHA-1).
+pub async fn download_file_fresh(client: &Client, url: &str, dest: &Path) -> AppResult<()> {
+    download_file_impl(client, url, dest, None, true).await
+}
+
+async fn download_file_impl(
+    client: &Client,
+    url: &str,
+    dest: &Path,
+    expected_sha1: Option<&str>,
+    force_redownload: bool,
+) -> AppResult<()> {
     crate::services::jobs::checkpoint().await?;
 
     if let Some(parent) = dest.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
 
-    if verify_sha1(dest, expected_sha1).await? {
+    if !force_redownload && verify_sha1(dest, expected_sha1).await? {
         return Ok(());
     }
 
@@ -204,7 +227,7 @@ pub async fn download_file(
         }
     }
 
-    place_downloaded_file(&tmp_path, dest, expected_sha1).await
+    place_downloaded_file(&tmp_path, dest, expected_sha1, force_redownload).await
 }
 
 /// Переносит проверенный файл на место. Параллельная загрузка того же файла
@@ -214,8 +237,9 @@ async fn place_downloaded_file(
     tmp: &Path,
     dest: &Path,
     expected_sha1: Option<&str>,
+    force_overwrite: bool,
 ) -> AppResult<()> {
-    if verify_sha1(dest, expected_sha1).await? {
+    if !force_overwrite && verify_sha1(dest, expected_sha1).await? {
         let _ = tokio::fs::remove_file(tmp).await;
         return Ok(());
     }
@@ -224,7 +248,7 @@ async fn place_downloaded_file(
         Ok(()) => Ok(()),
         Err(err) => {
             // Windows не заменяет существующий файл при rename.
-            if verify_sha1(dest, expected_sha1).await.unwrap_or(false) {
+            if !force_overwrite && verify_sha1(dest, expected_sha1).await.unwrap_or(false) {
                 let _ = tokio::fs::remove_file(tmp).await;
                 return Ok(());
             }
@@ -286,7 +310,10 @@ pub async fn download_bytes(client: &Client, url: &str, max_bytes: u64) -> AppRe
 
 pub async fn verify_sha1(path: &Path, expected_sha1: Option<&str>) -> AppResult<bool> {
     let Some(expected) = expected_sha1 else {
-        return Ok(tokio::fs::try_exists(path).await?);
+        return Ok(match tokio::fs::metadata(path).await {
+            Ok(meta) => meta.is_file() && meta.len() > 0,
+            Err(_) => false,
+        });
     };
     if !tokio::fs::try_exists(path).await? {
         return Ok(false);

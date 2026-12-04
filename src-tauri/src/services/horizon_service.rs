@@ -591,7 +591,13 @@ async fn download_horizon_binaries(
         1,
     );
 
-    download_file(&client, &asset.browser_download_url, &archive_path, None).await?;
+    let _ = tokio::fs::remove_file(&archive_path).await;
+    crate::services::downloader::download_file_fresh(
+        &client,
+        &asset.browser_download_url,
+        &archive_path,
+    )
+    .await?;
 
     emit_progress(
         app,

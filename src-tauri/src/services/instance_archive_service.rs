@@ -8,7 +8,7 @@ use crate::services::instance_service;
 use crate::storage::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 use tauri::{AppHandle, Emitter};
 
@@ -299,32 +299,30 @@ fn extract_game_files(
                 "В архиве сборки слишком много файлов".into(),
             ));
         }
-        if !entry.is_dir() {
-            extracted_bytes = extracted_bytes.saturating_add(entry.size());
-            if extracted_bytes > MAX_EXTRACT_BYTES {
-                return Err(AppError::Validation(
-                    "Архив сборки больше допустимого размера".into(),
-                ));
-            }
-        }
 
         let out_path = game_dir.join(&rest);
         if entry.is_dir() {
             std::fs::create_dir_all(&out_path)?;
             continue;
         }
-        if entry
-            .unix_mode()
-            .map(|mode| mode & 0o170000 == 0o120000)
-            .unwrap_or(false)
-        {
+        if crate::storage::archive::is_zip_symlink(&entry) {
             continue;
         }
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+        let remaining = MAX_EXTRACT_BYTES.saturating_sub(extracted_bytes);
+        let written = crate::storage::archive::copy_bounded(
+            &mut entry,
+            &mut out_file,
+            remaining,
+            "Архив сборки больше допустимого размера",
+        )
+        .inspect_err(|_| {
+            drop(std::fs::remove_file(&out_path));
+        })?;
+        extracted_bytes = extracted_bytes.saturating_add(written);
 
         if index % 16 == 0 || index + 1 == total {
             on_progress(index + 1, total);
@@ -389,13 +387,11 @@ pub async fn import_instance(
                 "В архиве нет hydro-instance.json — это не экспорт HydroLauncher".into(),
             )
         })?;
-        if entry.size() > 1024 * 1024 {
-            return Err(AppError::Validation(
-                "Манифест сборки слишком большой".into(),
-            ));
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes)?;
+        let bytes = crate::storage::archive::read_bounded(
+            &mut entry,
+            1024 * 1024,
+            "Манифест сборки слишком большой",
+        )?;
         serde_json::from_slice(&bytes)
             .map_err(|e| AppError::Validation(format!("Некорректный манифест сборки: {e}")))?
     };

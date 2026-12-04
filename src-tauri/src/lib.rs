@@ -125,7 +125,14 @@ pub fn run() {
                     if let Ok(settings) =
                         crate::services::settings_service::load_or_init_settings(&paths).await
                     {
-                        handle.state::<AppState>().apply_window_prefs(&settings);
+                        let state = handle.state::<AppState>();
+                        state.apply_window_prefs(&settings);
+                        {
+                            let mut cached = state.settings.lock().await;
+                            if cached.is_none() {
+                                *cached = Some(settings.clone());
+                            }
+                        }
                         handle
                             .state::<services::jobs::JobsRegistry>()
                             .ensure_loaded(std::path::Path::new(&settings.data_dir))

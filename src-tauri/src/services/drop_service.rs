@@ -278,6 +278,7 @@ fn extract_world(
     prefix: Option<&str>,
 ) -> AppResult<()> {
     const MAX_EXTRACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+    let clean_prefix = prefix.map(|p| p.trim_end_matches('/'));
 
     let mut extracted = 0u64;
     for index in 0..archive.len() {
@@ -286,11 +287,16 @@ fn extract_world(
             continue;
         };
         let normalized = enclosed.to_string_lossy().replace('\\', "/");
-        let relative = match prefix {
-            Some(prefix) => match normalized.strip_prefix(prefix) {
-                Some(rest) => rest.trim_start_matches('/').to_string(),
-                None => continue,
-            },
+        let relative = match clean_prefix {
+            Some(prefix) => {
+                let Some(rest) = normalized
+                    .strip_prefix(prefix)
+                    .and_then(|s| s.strip_prefix('/'))
+                else {
+                    continue;
+                };
+                rest.to_string()
+            }
             None => normalized,
         };
         if relative.is_empty() || relative.starts_with("__MACOSX/") {
@@ -309,18 +315,25 @@ fn extract_world(
             std::fs::create_dir_all(&out_path)?;
             continue;
         }
-
-        extracted = extracted.saturating_add(entry.size());
-        if extracted > MAX_EXTRACT_BYTES {
-            return Err(AppError::Validation(
-                "Архив мира больше допустимого размера".into(),
-            ));
+        if crate::storage::archive::is_zip_symlink(&entry) {
+            continue;
         }
+
         if let Some(parent) = out_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let mut out_file = std::fs::File::create(&out_path)?;
-        std::io::copy(&mut entry, &mut out_file)?;
+        let remaining = MAX_EXTRACT_BYTES.saturating_sub(extracted);
+        let written = crate::storage::archive::copy_bounded(
+            &mut entry,
+            &mut out_file,
+            remaining,
+            "Архив мира больше допустимого размера",
+        )
+        .inspect_err(|_| {
+            drop(std::fs::remove_file(&out_path));
+        })?;
+        extracted = extracted.saturating_add(written);
     }
     Ok(())
 }
@@ -628,5 +641,31 @@ mod tests {
         assert_eq!(sanitize_name("My World", "fallback"), "My World");
         assert_eq!(sanitize_name("..\\evil/world", "fallback"), "evilworld");
         assert_eq!(sanitize_name("   ", "fallback"), "fallback");
+    }
+
+    #[test]
+    fn extract_world_does_not_leak_sibling_prefix_directories() {
+        let root = temp_dir();
+        std::fs::create_dir_all(&root).unwrap();
+        let archive_path = root.join("world.zip");
+        let dest = root.join("out");
+        std::fs::create_dir_all(&dest).unwrap();
+
+        write_zip(
+            &archive_path,
+            &[
+                ("World/level.dat", b"good"),
+                ("World2/evil.txt", b"sibling"),
+            ],
+        );
+        let file = std::fs::File::open(&archive_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        super::extract_world(&mut archive, &dest, Some("World")).unwrap();
+
+        assert_eq!(std::fs::read(dest.join("level.dat")).unwrap(), b"good");
+        assert!(!dest.join("2/evil.txt").exists());
+        assert!(!dest.join("evil.txt").exists());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

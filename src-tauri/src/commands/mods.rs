@@ -3,7 +3,6 @@ use crate::models::instance::{EngineKind, Instance, ModLoaderKind};
 use crate::services::horizon_mods_service::{
     self, HorizonModDetailsDto, HorizonModsSearchResult, SearchHorizonModsRequest,
 };
-use crate::services::instance_service;
 use crate::services::jobs::{JobKind, JobRetry, JobSpec, JobsRegistry};
 use crate::services::modrinth_service::{
     self, InstalledModFile, ModUpdateInfo, ModrinthProjectDetails, ModrinthSearchResult,
@@ -67,11 +66,7 @@ pub async fn install_modrinth_mod(
     version_id: Option<String>,
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instances = instance_service::load_instances(&paths, &data_dir).await?;
-    let instance = instances
-        .into_iter()
-        .find(|i| i.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(JobKind::ModInstall, format!("Мод для «{}»", instance.name))
@@ -108,7 +103,8 @@ pub async fn get_installed_mods(
     instance_id: String,
 ) -> Result<Vec<InstalledModFile>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    modrinth_service::list_installed_mods(&paths, &data_dir, &instance_id).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    modrinth_service::list_installed_mods(&paths, &data_dir, &instance.id).await
 }
 
 #[tauri::command]
@@ -119,8 +115,9 @@ pub async fn remove_installed_mod(
     file_name: String,
 ) -> Result<(), AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
-        modrinth_service::remove_installed_mod(&paths, &data_dir, &instance_id, &file_name).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
+        modrinth_service::remove_installed_mod(&paths, &data_dir, &instance.id, &file_name).await
     })
     .await
 }
@@ -154,11 +151,7 @@ pub async fn install_horizon_mod(
     version: Option<String>,
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instances = instance_service::load_instances(&paths, &data_dir).await?;
-    let instance = instances
-        .into_iter()
-        .find(|i| i.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(
@@ -200,8 +193,9 @@ pub async fn toggle_installed_mod(
     file_name: String,
 ) -> Result<String, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    shared::with_instance_reserved(&registry, &instance_id, async {
-        modrinth_service::toggle_installed_mod(&paths, &data_dir, &instance_id, &file_name).await
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::with_instance_reserved(&registry, &instance.id, async {
+        modrinth_service::toggle_installed_mod(&paths, &data_dir, &instance.id, &file_name).await
     })
     .await
 }
@@ -212,11 +206,7 @@ pub async fn check_mod_updates(
     instance_id: String,
 ) -> Result<Vec<ModUpdateInfo>, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instances = instance_service::load_instances(&paths, &data_dir).await?;
-    let instance = instances
-        .into_iter()
-        .find(|i| i.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     modrinth_service::check_mod_updates(&paths, &data_dir, &instance).await
 }
 
@@ -305,13 +295,9 @@ pub async fn export_instance_mrpack(
 ) -> Result<Option<modrinth_service::ExportedMrpack>, AppError> {
     // Быстрая проверка до диалога: не заставляем выбирать файл, если сборка
     // занята. Точную защиту даёт резерв слота ниже.
-    shared::ensure_instance_idle(&registry, &instance_id).await?;
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instance = instance_service::load_instances(&paths, &data_dir)
-        .await?
-        .into_iter()
-        .find(|i| i.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    shared::ensure_instance_idle(&registry, &instance.id).await?;
 
     if instance.engine == EngineKind::Horizon {
         return Err(AppError::Validation(
@@ -375,11 +361,7 @@ pub async fn install_local_mod(
     file_path: String,
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    let instances = instance_service::load_instances(&paths, &data_dir).await?;
-    let instance = instances
-        .into_iter()
-        .find(|i| i.id == instance_id)
-        .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
+    let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(JobKind::ModInstall, format!("Мод для «{}»", instance.name))

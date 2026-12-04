@@ -314,17 +314,15 @@ fn native_classifier_for(lib: &Library) -> Option<String> {
     Some(template.replace("${arch}", arch))
 }
 
-fn library_artifact<'a>(
-    lib: &'a Library,
-) -> Option<(&'a DownloadArtifact, Option<&'a DownloadArtifact>)> {
-    let downloads = lib.downloads.as_ref()?;
-    let artifact = downloads.artifact.as_ref()?;
-    let natives = downloads.classifiers.as_ref().and_then(|classifiers| {
-        native_classifier_for(lib)
-            .and_then(|key| classifiers.get(&key))
-            .or_else(|| classifiers.get(native_classifier()))
-    });
-    Some((artifact, natives))
+fn library_main_artifact(lib: &Library) -> Option<&DownloadArtifact> {
+    lib.downloads.as_ref()?.artifact.as_ref()
+}
+
+fn library_natives_artifact(lib: &Library) -> Option<&DownloadArtifact> {
+    let classifiers = lib.downloads.as_ref()?.classifiers.as_ref()?;
+    native_classifier_for(lib)
+        .and_then(|key| classifiers.get(&key))
+        .or_else(|| classifiers.get(native_classifier()))
 }
 
 async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> AppResult<()> {
@@ -333,7 +331,7 @@ async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> A
         .libraries
         .iter()
         .filter(|l| library_allows(l))
-        .filter_map(|l| library_artifact(l).map(|(artifact, _)| (l, artifact)))
+        .filter_map(|l| library_main_artifact(l).map(|artifact| (l, artifact)))
         .collect();
 
     let total = allowed.len() as u64;
@@ -409,7 +407,7 @@ async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> App
         .libraries
         .iter()
         .filter(|l| library_allows(l))
-        .filter_map(|l| library_artifact(l).and_then(|(_, n)| n.map(|n| (l, n))))
+        .filter_map(|l| library_natives_artifact(l).map(|n| (l, n)))
         .collect();
 
     let total = natives_libs.len() as u64;
@@ -503,7 +501,7 @@ pub fn collect_classpath(details: &VersionDetails, libs_dir: &Path, client_jar: 
     let mut seen = std::collections::HashSet::new();
     let mut entries: Vec<String> = Vec::new();
     for l in details.libraries.iter().filter(|l| library_allows(l)) {
-        let rel = if let Some((artifact, _)) = library_artifact(l) {
+        let rel = if let Some(artifact) = library_main_artifact(l) {
             artifact_path(&l.name, artifact)
         } else if l.downloads.is_none() && l.natives.is_none() {
             maven_artifact_path(&l.name)
@@ -1018,5 +1016,32 @@ mod tests {
         );
         assert_eq!(args[args.len() - 2], "--width");
         assert_eq!(args[args.len() - 1], "1920");
+    }
+
+    #[test]
+    fn classifier_only_native_libraries_are_discovered() {
+        let mut classifiers = std::collections::HashMap::new();
+        classifiers.insert(
+            native_classifier().to_string(),
+            DownloadArtifact {
+                path: Some("org/lwjgl/lwjgl-platform/2.9.4/lwjgl-platform-natives.jar".into()),
+                sha1: "deadbeef".into(),
+                size: 100,
+                url: "https://example.invalid/natives.jar".into(),
+            },
+        );
+        let lib = Library {
+            name: "org.lwjgl.lwjgl:lwjgl-platform:2.9.4".into(),
+            downloads: Some(crate::models::mojang::LibraryDownloads {
+                artifact: None,
+                classifiers: Some(classifiers),
+            }),
+            rules: None,
+            natives: None,
+            url: None,
+        };
+
+        assert!(library_main_artifact(&lib).is_none());
+        assert!(library_natives_artifact(&lib).is_some());
     }
 }
