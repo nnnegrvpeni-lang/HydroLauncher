@@ -13,8 +13,8 @@ const LOADER_MC_KEY = 'hl:cache:loaderSupportedMc:v1';
 const HORIZON_RELEASES_KEY = 'hl:cache:horizonReleases:v1';
 const MODS_SEARCH_KEY = 'hl:cache:modsSearch:v1';
 
-const CATALOG_TTL_MS = 6 * 60 * 60 * 1000; // 6 часов
-const MODS_TTL_MS = 15 * 60 * 1000; // 15 минут
+const CATALOG_TTL_MS = 6 * 60 * 60 * 1000;
+const MODS_TTL_MS = 15 * 60 * 1000;
 const MAX_PERSISTED_SEARCHES = 32;
 
 const PRELOAD_LOADERS: ModLoaderKind[] = ['fabric', 'forge', 'neoforge', 'quilt'];
@@ -54,7 +54,6 @@ function writeStorage<T>(key: string, value: T): void {
   try {
     window.localStorage.setItem(key, JSON.stringify(value));
   } catch {
-    // Игнорируем переполнение localStorage
   }
 }
 
@@ -298,25 +297,17 @@ export const useCatalogStore = create<CatalogState>((set, get) => ({
   },
 }));
 
-/**
- * Фоновая предзагрузка каталогов при запуске лаунчера (SWR):
- * если кэш на диске свежий — не делает лишних запросов;
- * если устарел или отсутствует — тихо обновляет в фоне.
- */
 export function useInitCatalogPreload() {
   useEffect(() => {
     const state = useCatalogStore.getState();
 
-    // 1. Каталог версий Mojang
     void state.ensureVersionCatalog();
 
-    // 2. Совместимость модлоадеров и релизы Horizon
     for (const loader of PRELOAD_LOADERS) {
       void state.ensureLoaderSupportedMc(loader);
     }
     void state.ensureHorizonReleases();
 
-    // 3. Дефолтная первая страница модов Modrinth и популярные фильтры лоадеров
     const preloadQueries: Array<{ key: string; loader?: ModLoaderKind }> = [
       { key: 'modrinth||mod|all|all|all|0' },
       ...PRELOAD_LOADERS.map((loader) => ({
@@ -341,7 +332,6 @@ export function useInitCatalogPreload() {
             useCatalogStore.getState().setModsSearch(item.key, res.hits, res.totalHits);
           })
           .catch(() => {
-            // Тихо игнорируем ошибку фонового прогрева
           });
       }
     }

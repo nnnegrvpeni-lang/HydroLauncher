@@ -22,23 +22,19 @@ use tokio::sync::Mutex;
 
 type KillHandle = tokio::sync::oneshot::Sender<()>;
 
-/// Занятость сборки. `Preparing` появляется до начала скачивания: без этого
-/// повторный запуск и удаление видели сборку свободной, пока она готовилась.
+// Reserved before downloads start so concurrent delete/launch sees the instance busy.
 enum LaunchSlot {
     Preparing,
     Running {
         kill_tx: KillHandle,
-        /// Сигнал «очистка после игры закончена» — по нему выход из лаунчера
-        /// ждёт, пока watcher допишет статистику и лог.
+        // Signals that log/stats cleanup has finished before app exit.
         done: Arc<tokio::sync::Notify>,
     },
 }
 
-/// Реестр занятых сборок, доступный из state Tauri.
 pub struct LaunchRegistry {
     slots: Mutex<HashMap<String, LaunchSlot>>,
-    /// Только реально запущенные игры: подготовка и служебные операции не
-    /// должны выглядеть как «игра идёт» при закрытии окна.
+    // Counts only running game processes so prepares don't trigger quit confirmation.
     running: AtomicUsize,
 }
 
@@ -50,8 +46,6 @@ impl LaunchRegistry {
         }
     }
 
-    /// Пытается занять слот. `false` означает, что сборка уже занята: текст
-    /// ошибки выбирает вызывающий, потому что причины бывают разные.
     pub async fn try_reserve_quiet(&self, instance_id: &str) -> bool {
         let mut slots = self.slots.lock().await;
         if slots.contains_key(instance_id) {
@@ -61,8 +55,6 @@ impl LaunchRegistry {
         true
     }
 
-    /// Атомарно занимает слот. Ошибка означает, что сборка уже готовится или
-    /// запущена — второй раз качать и запускать её нельзя.
     pub async fn try_reserve(&self, instance_id: &str) -> AppResult<()> {
         if self.try_reserve_quiet(instance_id).await {
             Ok(())
@@ -71,7 +63,6 @@ impl LaunchRegistry {
         }
     }
 
-    /// Переводит занятый слот в состояние «игра запущена».
     pub async fn attach(
         &self,
         instance_id: String,
@@ -86,7 +77,6 @@ impl LaunchRegistry {
         }
     }
 
-    /// Снимает слот. Возвращает канал остановки, только если игра уже идёт.
     pub async fn take(&self, instance_id: &str) -> Option<KillHandle> {
         let mut slots = self.slots.lock().await;
         match slots.remove(instance_id) {
@@ -98,7 +88,6 @@ impl LaunchRegistry {
         }
     }
 
-    /// Освобождает слот, не посылая сигнал остановки.
     pub async fn release(&self, instance_id: &str) {
         let _ = self.take(instance_id).await;
     }
@@ -107,7 +96,6 @@ impl LaunchRegistry {
         self.slots.lock().await.contains_key(instance_id)
     }
 
-    /// Занята ли сборка любой операцией: подготовкой, игрой или службой.
     pub async fn has_active(&self) -> bool {
         !self.slots.lock().await.is_empty()
     }
@@ -116,19 +104,15 @@ impl LaunchRegistry {
         self.slots.lock().await.keys().cloned().collect()
     }
 
-    /// Синхронная проверка для CloseRequested: ждать мьютекс там нельзя.
+    // Lock-free read for synchronous window close hooks.
     pub fn has_running(&self) -> bool {
         self.running.load(Ordering::Relaxed) > 0
     }
 
-    /// Останавливает все запущенные игры (сигнал watcher-задачам).
     pub async fn stop_all(&self) {
         let _ = self.signal_all_games().await;
     }
 
-    /// То же, но ждёт окончания очистки (лог, статистика) не дольше таймаута.
-    /// Фиксированная пауза перед выходом не гарантировала, что watcher успел
-    /// дописать файлы.
     pub async fn stop_all_and_wait(&self, timeout: std::time::Duration) {
         let pending = self.signal_all_games().await;
         if pending.is_empty() {
@@ -165,8 +149,6 @@ impl Default for LaunchRegistry {
 pub async fn prepare_instance(app: AppHandle, instance: Instance) -> AppResult<()> {
     let registry = app.state::<LaunchRegistry>();
 
-    // Подготовка тоже занимает слот: иначе сборку можно удалить прямо во
-    // время скачивания файлов.
     if registry.try_reserve(&instance.id).await.is_err() {
         return Ok(());
     }
@@ -288,9 +270,6 @@ pub struct QuickPlayTarget {
     pub value: String,
 }
 
-/// Запускает сборку, занимая слот до начала скачивания. Если подготовка или
-/// сам запуск сорвались, слот возвращается — иначе сборка навсегда осталась бы
-/// «занятой».
 pub async fn launch(
     app: AppHandle,
     instance: Instance,
@@ -318,7 +297,6 @@ async fn launch_inner(
 
     emit_state(&app, &instance.id, "preparing");
 
-    // 0. Авто-бэкап изменившихся миров (если включён в настройках).
     if settings.auto_backup_worlds {
         let _ = crate::services::world_backup_service::auto_backup_changed_worlds(
             &app,
@@ -330,14 +308,11 @@ async fn launch_inner(
         .await;
     }
 
-    // 1. Описание версии из манифеста Mojang
     let mojang = MojangService::new();
     let (mut details, summary) = mojang
         .resolve_details_from_manifest(&paths, &data_dir, &instance.minecraft_version)
         .await?;
 
-    // 2. Файлы версии: клиент, ассеты, библиотеки, нативы. Общая папка версии
-    // ставится под замок, чтобы две сборки не качали одно и то же параллельно.
     let ctx = InstallContext {
         app: app.clone(),
         paths: paths.clone(),
@@ -347,7 +322,6 @@ async fn launch_inner(
     };
     ensure_version_files(&ctx, &details).await?;
 
-    // 3. Активный аккаунт (офлайн или Microsoft)
     let accounts = account_service::load_accounts(&paths, &data_dir).await?;
     let account = accounts
         .accounts
@@ -357,7 +331,6 @@ async fn launch_inner(
         .ok_or_else(|| AppError::Validation("Не найдено ни одного аккаунта".into()))?
         .clone();
 
-    // Данные входа: офлайн-профиль или токен Microsoft.
     let session = if account.kind.is_microsoft() {
         let credentials =
             microsoft_auth_service::launch_credentials(&paths, &data_dir, &account.id).await?;
@@ -371,11 +344,9 @@ async fn launch_inner(
         LaunchSession::offline(&account.username, &account.uuid)
     };
 
-    // Отмечаем аккаунт до спавна: ошибка записи не должна превращать уже
-    // запущенную игру в «неудачный запуск».
+    // Mark used before spawning so a write error doesn't abort an otherwise valid launch.
     let _ = account_service::mark_account_used(&paths, &data_dir, &account.id).await;
 
-    // 4. Запуск процесса в зависимости от движка
     let game_dir = paths.instance_game_dir(&data_dir, &instance.id);
     tokio::fs::create_dir_all(&game_dir).await?;
 
@@ -545,7 +516,6 @@ async fn launch_inner(
         }
     };
 
-    // Лог процесса пишем в файл: он переживёт перезапуск лаунчера.
     let log_path = paths
         .instance_dir(&data_dir, &instance.id)
         .join("logs")
@@ -579,12 +549,10 @@ async fn launch_inner(
         .await;
     emit_state(&app, &instance.id, "running");
 
-    // Сворачиваем окно, чтобы не мешать игре (настройка «сворачивать при запуске»).
     if settings.close_on_launch {
         hide_window_on_launch(&app, settings.close_to_tray);
     }
 
-    // 7. Наблюдение за завершением процесса (без удержания Mutex во время wait)
     let watcher_app = app.clone();
     let watcher_instance = instance.clone();
     tokio::spawn(async move {
@@ -616,7 +584,7 @@ async fn launch_inner(
             }
         }
 
-        // Ждём, пока потоки вывода дочитают буфер, прежде чем писать финальную строку.
+        // Wait for output pipes to flush before writing the exit footer.
         if let Some(handle) = stdout_pipe {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
         }
@@ -624,11 +592,9 @@ async fn launch_inner(
             let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
         }
 
-        // Нормальный выход — только код 0. Ненулевой код или сигнал считаем падением.
         let state = classify_exit(was_killed, exit_code);
 
-        // Сначала дописываем файл, потом уведомляем интерфейс: он может сразу
-        // открыть лог для отчёта о краше.
+        // Flush the log file before notifying the UI so crash reports see the full tail.
         if let Some(sink) = &log_sink_watcher {
             let code = exit_code
                 .map(|value| value.to_string())
@@ -645,7 +611,6 @@ async fn launch_inner(
             restore_main_window(&watcher_app);
         }
 
-        // Выход из лаунчера ждёт этот сигнал, чтобы не оборвать запись лога.
         cleanup_done.notify_one();
     });
 
@@ -665,8 +630,7 @@ pub async fn running_ids(app: AppHandle) -> Vec<String> {
     app.state::<LaunchRegistry>().ids().await
 }
 
-/// Останавливает игру вместе с дочерними процессами. На Windows одного
-/// `kill()` мало: crash-обработчик и вспомогательные процессы остаются висеть.
+/// Kills the game process tree (plain `kill()` on Windows can leave child crash handlers running).
 async fn kill_game_process(child: &mut tokio::process::Child) {
     #[cfg(target_os = "windows")]
     if let Some(pid) = child.id() {
@@ -680,8 +644,7 @@ async fn kill_game_process(child: &mut tokio::process::Child) {
 
     #[cfg(unix)]
     if let Some(pid) = child.id() {
-        // Игра запущена в отдельной группе процессов, поэтому отрицательный
-        // pid завершает всю группу, а не только сам JVM.
+        // Negative PID signals the entire process group created for the game.
         unsafe {
             libc::kill(-(pid as i32), libc::SIGKILL);
         }
@@ -760,7 +723,6 @@ async fn resolve_java_exec(
 
 type LogSink = Arc<tokio::sync::Mutex<tokio::fs::File>>;
 
-/// Готовит `logs/latest.log`, сохраняя прошлый запуск как `previous.log`.
 async fn prepare_log_sink(path: &std::path::Path) -> Option<LogSink> {
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent).await.ok()?;
@@ -819,7 +781,7 @@ fn spawn_log_pipe(
     })
 }
 
-/// Флаги `--quickPlay*` появились только в Minecraft 1.20 (снапшоты 23w14a+).
+// `--quickPlay*` flags were added in Minecraft 1.20 (23w14a+).
 fn supports_quick_play(mc_version: &str) -> bool {
     let trimmed = mc_version.trim();
     if let Some((y_str, w_str)) = trimmed.split_once('w') {
@@ -855,7 +817,6 @@ fn emit_state_with_code(app: &AppHandle, instance_id: &str, state: &str, exit_co
     );
 }
 
-/// Классифицирует завершение процесса: `exited` только при коде 0 или ручной остановке.
 fn classify_exit(was_killed: bool, exit_code: Option<i32>) -> &'static str {
     if was_killed || exit_code == Some(0) {
         "exited"
@@ -864,7 +825,6 @@ fn classify_exit(was_killed: bool, exit_code: Option<i32>) -> &'static str {
     }
 }
 
-/// Прячет окно при запуске игры: в трей или в панель задач.
 fn hide_window_on_launch(app: &AppHandle, to_tray: bool) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -876,7 +836,6 @@ fn hide_window_on_launch(app: &AppHandle, to_tray: bool) {
     }
 }
 
-/// Возвращает окно после выхода из игры — из трея или из панели задач.
 fn restore_main_window(app: &AppHandle) {
     let Some(window) = app.get_webview_window("main") else {
         return;
@@ -914,7 +873,6 @@ mod tests {
         assert!(!registry.has_running());
 
         registry.try_reserve("inst-1").await.unwrap();
-        // Подготовка занимает слот, но игрой ещё не считается.
         assert!(!registry.has_running());
         assert!(registry.has_active().await);
         assert!(registry.contains("inst-1").await);
@@ -952,7 +910,6 @@ mod tests {
         let registry = LaunchRegistry::new();
         registry.try_reserve("inst-1").await.unwrap();
 
-        // Второй запуск той же сборки должен получить отказ ещё до скачивания.
         assert!(registry.try_reserve("inst-1").await.is_err());
         assert!(!registry.try_reserve_quiet("inst-1").await);
         assert_eq!(registry.ids().await, vec!["inst-1".to_string()]);
@@ -966,7 +923,6 @@ mod tests {
         let registry = LaunchRegistry::new();
         registry.try_reserve("inst-1").await.unwrap();
 
-        // Пока идёт подготовка, останавливать нечего, но слот занят.
         assert!(registry.take("inst-1").await.is_none());
         assert!(!registry.has_running());
         assert!(registry.try_reserve("inst-1").await.is_ok());

@@ -5,14 +5,11 @@ use crate::storage::paths::AppPaths;
 use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
-/// Что именно лежит в перетащенном объекте. Тип определяется по содержимому,
-/// а не по расширению: `.zip` может быть и модпаком, и миром, и ресурспаком.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DropKind {
     Modpack,
     Instance,
-    /// Сборка Prism Launcher / MultiMC, папка с `mmc-pack.json`.
     Prism,
     World,
     Resourcepack,
@@ -26,10 +23,9 @@ pub struct DropItem {
     pub path: String,
     pub file_name: String,
     pub kind: DropKind,
-    /// Для папок размер не считается: обход большого мира задержал бы бросок.
+    // Skipped for directories so dropping large worlds doesn't stall UI.
     pub size_bytes: u64,
     pub is_dir: bool,
-    /// Пояснение для неподдерживаемых объектов.
     pub hint: Option<String>,
 }
 
@@ -204,7 +200,6 @@ pub fn inspect(paths: &[PathBuf]) -> Vec<DropItem> {
         .collect()
 }
 
-/// Имя, безопасное для папки внутри `saves` или `resourcepacks`.
 fn sanitize_name(raw: &str, fallback: &str) -> String {
     let cleaned: String = raw
         .trim()
@@ -259,8 +254,6 @@ fn unique_file_name(parent: &Path, file_name: &str) -> String {
     }
 }
 
-/// Префикс верхней папки в архиве мира: `MyWorld/level.dat` → `MyWorld`.
-/// `__MACOSX` и прочий мусор при поиске игнорируется.
 fn world_root(names: &[String]) -> Option<String> {
     let level = names.iter().find(|name| {
         name == &"level.dat" || name.ends_with("/level.dat") && !name.starts_with("__MACOSX/")
@@ -342,7 +335,6 @@ fn extract_world(
     Ok(())
 }
 
-/// Копирует мир в `saves` выбранной сборки и возвращает имя папки.
 pub async fn import_world(
     paths: &AppPaths,
     data_dir: &Path,
@@ -429,7 +421,6 @@ pub async fn import_world(
     Ok(folder)
 }
 
-/// Копирует ресурспак в папку сборки и возвращает итоговое имя.
 pub async fn import_resourcepack(
     paths: &AppPaths,
     data_dir: &Path,
@@ -468,7 +459,6 @@ pub async fn import_resourcepack(
     Ok(name)
 }
 
-/// Кладёт одиночный `.jar` в сборку через обычный установщик локальных модов.
 pub async fn import_mod(
     paths: &AppPaths,
     data_dir: &Path,
@@ -530,8 +520,6 @@ fn prism_instance_name(source: &Path) -> Option<String> {
         .filter(|name| !name.trim().is_empty())
 }
 
-/// Импорт сборки Prism Launcher / MultiMC: поддерживает как распакованную папку,
-/// так и `.zip`-архив (версия и загрузчик из `mmc-pack.json`, файлы из `minecraft/`).
 pub async fn import_prism(paths: &AppPaths, data_dir: &Path, source: &Path) -> AppResult<Instance> {
     if source.is_file() {
         return import_prism_zip(paths, data_dir, source).await;
@@ -602,7 +590,7 @@ async fn import_prism_zip(
         return Err(err);
     }
 
-    // В некоторых архивах mmc-pack.json лежит во вложенной папке верхнего уровня.
+    // Some archives wrap mmc-pack.json in a single top-level directory.
     let root = if temp_dir.join("mmc-pack.json").is_file() {
         temp_dir.clone()
     } else {
@@ -623,7 +611,6 @@ async fn import_prism_zip(
     result
 }
 
-/// Импорт папки или архива сборки: экспорт HydroLauncher или сборка Prism/MultiMC.
 pub async fn import_folder(
     paths: &AppPaths,
     data_dir: &Path,

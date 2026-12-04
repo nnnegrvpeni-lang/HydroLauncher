@@ -20,7 +20,6 @@ pub fn backups_root(paths: &AppPaths, data_dir: &Path, instance_id: &str) -> Pat
     paths.instance_dir(data_dir, instance_id).join("backups")
 }
 
-/// Проверяет имя папки мира: без разделителей и переходов вверх.
 pub fn validate_world_folder(folder: &str) -> AppResult<String> {
     crate::storage::paths::validate_single_segment(folder, "Некорректное имя мира")
 }
@@ -38,7 +37,6 @@ fn validate_backup_file(file_name: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Суммарный размер папки без перехода по символическим ссылкам.
 pub async fn directory_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -63,7 +61,6 @@ pub async fn directory_size(path: &Path) -> u64 {
     total
 }
 
-/// Дешёвая проверка изменений мира: максимальный mtime среди прямых детей.
 pub async fn world_change_stamp(path: &Path) -> u64 {
     let mut stamp = tokio::fs::metadata(path)
         .await
@@ -106,7 +103,6 @@ fn modified_ms(meta: &std::fs::Metadata) -> u64 {
         .unwrap_or(0)
 }
 
-/// Создаёт zip-копию мира в `backups/<мир>/<дата>.zip`.
 pub async fn backup_world(
     paths: &AppPaths,
     data_dir: &Path,
@@ -154,13 +150,11 @@ pub async fn backup_world(
     })
 }
 
-/// Все структурированные резервные копии сборки, новые сверху.
 pub async fn list_backups(
     paths: &AppPaths,
     data_dir: &Path,
     instance_id: &str,
 ) -> AppResult<Vec<WorldBackupEntry>> {
-    // Старые версии делали плоские `backups/<имя>-<дата>.zip`.
     migrate_legacy_backups(paths, data_dir, instance_id).await;
 
     let root = backups_root(paths, data_dir, instance_id);
@@ -203,7 +197,6 @@ pub async fn list_backups(
     Ok(backups)
 }
 
-/// Имя мира в старом формате бэкапа: буквы/цифры, пробел, `-` и `_`.
 fn legacy_backup_stem(name: &str) -> String {
     name.chars()
         .map(|ch| {
@@ -237,7 +230,6 @@ fn is_backup_timestamp(rest: &str) -> bool {
     stem.len() == 15 || (stem.len() > 16 && stem.as_bytes()[15] == b'-')
 }
 
-/// Переносит плоские бэкапы из 0.2.x в `backups/<мир>/`.
 async fn migrate_legacy_backups(paths: &AppPaths, data_dir: &Path, instance_id: &str) {
     let root = backups_root(paths, data_dir, instance_id);
     let Ok(mut entries) = tokio::fs::read_dir(&root).await else {
@@ -315,13 +307,11 @@ pub async fn delete_backup(
     }
     tokio::fs::remove_file(&target).await?;
 
-    // Если копий больше не осталось, убираем и пустую папку мира.
     let _ = tokio::fs::remove_dir(&world_backups).await;
     Ok(())
 }
 
-/// Восстанавливает мир из архива. Текущий мир сохраняется рядом как
-/// `<мир>.before-restore-<дата>`, чтобы восстановление не теряло данные.
+/// Saves the current world alongside as `<world>.before-restore-<timestamp>` before overwriting.
 pub async fn restore_backup(
     paths: &AppPaths,
     data_dir: &Path,
@@ -423,7 +413,6 @@ fn extract_world_zip(source: &Path, dest: &Path) -> Result<(), AppError> {
     let mut total_bytes = 0u64;
     let mut written_entries = 0usize;
 
-    // `enclosed_name` отбрасывает абсолютные пути и `..`, защищая от zip-slip.
     for index in 0..archive.len() {
         let mut entry = archive.by_index(index)?;
         let Some(relative) = entry.enclosed_name() else {
@@ -464,7 +453,6 @@ fn extract_world_zip(source: &Path, dest: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
-/// Удаляет старые копии мира, оставляя `retention` самых свежих.
 async fn prune_world_backups(
     paths: &AppPaths,
     data_dir: &Path,
@@ -486,8 +474,6 @@ async fn prune_world_backups(
     }
 }
 
-/// Делает резервные копии только тех миров, которые менялись после последней.
-/// Возвращает число созданных копий; ошибки по отдельным мирам не фатальны.
 pub async fn auto_backup_changed_worlds(
     app: &AppHandle,
     paths: &AppPaths,

@@ -120,7 +120,6 @@ export function HomePage({
     };
   }, [featuredId, featuredBusyOrRunning]);
 
-  // Пингуем серверы из быстрого запуска и показываем онлайн/пинг.
   useEffect(() => {
     const servers = quickPlay.servers;
     if (servers.length === 0) {
@@ -186,7 +185,6 @@ export function HomePage({
       const servers = await api.toggleQuickServerFavorite(featuredId, serverId);
       setQuickPlay((prev) => ({ ...prev, servers }));
     } catch {
-      // список серверов останется прежним
     }
   };
 
@@ -306,7 +304,6 @@ export function HomePage({
 
   return (
     <div className="relative flex h-full flex-col overflow-hidden">
-      {/* Полноэкранная живая воксельная сцена */}
       <div className="relative flex min-h-0 flex-1 flex-col justify-between overflow-hidden">
         <VoxelStageCanvas
           engine={featured.engine}
@@ -314,7 +311,6 @@ export function HomePage({
           isRunning={isRunning || isBusy}
         />
 
-        {/* Мягкая виньетка слева и снизу для кристальной читаемости текста */}
         <div
           className="pointer-events-none absolute inset-0"
           style={{
@@ -324,7 +320,6 @@ export function HomePage({
           aria-hidden
         />
 
-        {/* Верхний плавающий HUD: слева миры/серверы без рамки (только если есть), справа RAM */}
         <div className="relative z-10 flex items-start justify-between gap-4 px-7 pt-5 lg:px-10">
           {quickPlay.servers.length > 0 || quickPlay.worlds.length > 0 || addingServer ? (
             <div className="w-[300px] space-y-1 rounded-[13px] border border-line bg-surface/80 p-1.5 shadow-[inset_0_1px_0_var(--rim)]">
@@ -562,7 +557,6 @@ export function HomePage({
           )}
         </div>
 
-        {/* Главный герой-блок сборки (левая нижняя зона сцены) */}
         <div className="relative z-10 mt-auto max-w-[680px] px-7 pb-8 lg:px-10 lg:pb-10">
           <div className="flex items-center gap-3.5">
             <div className="h-12 w-12 shrink-0 overflow-hidden rounded-[13px] border border-line-strong shadow-[0_12px_28px_-12px_rgba(0,0,0,0.65)]">
@@ -600,7 +594,6 @@ export function HomePage({
             {featured.name}
           </h1>
 
-          {/* Главная панель действий */}
           <div className="mt-6 flex flex-wrap items-center gap-2.5">
             {isRunning ? (
               <Button
@@ -680,7 +673,6 @@ export function HomePage({
           </div>
         </div>
 
-        {/* Выдвижная консоль п��верх нижней части сцены */}
         {consoleOpen && (
           <FloatingConsole
             logs={logs}
@@ -690,7 +682,6 @@ export function HomePage({
         )}
       </div>
 
-      {/* Нижний матовый док картриджей-сборок */}
       <section
         aria-label={t('Док сборок')}
         className="relative z-20 shrink-0 border-t border-line bg-surface/85 px-6 py-3.5 lg:px-10"

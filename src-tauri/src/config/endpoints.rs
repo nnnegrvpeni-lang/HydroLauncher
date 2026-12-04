@@ -1,18 +1,12 @@
-//! Централизованная конфигурация внешних API и базовых параметров приложения.
-//! Все URL и дефолтные лимиты задаются здесь, а пользовательские значения
-//! вычисляются динамически исходя из ОС и характеристик железа.
-
 pub const APP_QUALIFIER: &str = "dev";
 pub const APP_ORGANIZATION: &str = "hydrolauncher";
 pub const APP_NAME: &str = "HydroLauncher";
 
 pub const MOJANG_VERSION_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
-/// Префикс, которому обязаны соответствовать URL версий из манифеста Mojang.
 pub const MOJANG_PISTON_PREFIX: &str = "https://piston-meta.mojang.com/";
 pub const MOJANG_RESOURCES_BASE_URL: &str = "https://resources.download.minecraft.net";
 
-/// Вход в Microsoft/Xbox Live и Minecraft Services.
 pub const MICROSOFT_CLIENT_ID: &str = "00000000402b5328";
 pub const MICROSOFT_AUTH_REPLY_URL: &str = "https://login.live.com/oauth20_desktop.srf";
 pub const MICROSOFT_OAUTH_TOKEN_URL: &str = "https://login.live.com/oauth20_token.srf";
@@ -46,14 +40,12 @@ pub fn horizon_release_by_tag_url(tag: &str) -> String {
 pub const HORIZON_MODS_INDEX_URL: &str = "https://horizon-rust.github.io/horizon-mods/index.json";
 pub const HORIZON_MINECRAFT_VERSION: &str = "26.3";
 
-/// Репозиторий и релизы самого лаунчера.
 pub const HYDRO_REPO_URL: &str = "https://github.com/nnnegrvpeni-lang/HydroLauncher";
 pub const HYDRO_ISSUES_URL: &str =
     "https://github.com/nnnegrvpeni-lang/HydroLauncher/issues/new/choose";
 pub const HYDRO_LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/nnnegrvpeni-lang/HydroLauncher/releases/latest";
 
-/// Веб-страницы проектов (открываются в браузере по кнопке «Открыть на …»).
 pub const MODRINTH_WEB_PROJECT_URL: &str = "https://modrinth.com/mod/";
 pub const HORIZON_WEB_MOD_URL: &str = "https://playhorizon.dev/mods/";
 

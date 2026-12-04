@@ -9,13 +9,10 @@ use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit, Semaphore};
 
-/// Событие с обновлённой записью задачи. Интерфейс заменяет её по `id`.
 pub const JOBS_EVENT: &str = "jobs://update";
 
-/// Сколько завершённых задач хранить в истории и в `jobs.json`.
 const MAX_HISTORY: usize = 40;
-/// Одновременно выполняются не более двух задач: установка и так упирается
-/// в сеть и диск, а параллельные записи в общие папки только мешают друг другу.
+// Cap at two concurrent jobs so downloads and shared-folder writes don't thrash.
 const MAX_CONCURRENT_JOBS: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -47,14 +44,12 @@ pub enum JobKind {
     Prepare,
     ModInstall,
     Modpack,
-    /// Импорт мира, ресурспака или файла в существующую сборку.
     Import,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JobRetry {
-    /// Команда, которую интерфейс вызовет повторно с теми же аргументами.
     pub command: String,
     pub args: serde_json::Value,
 }
@@ -73,7 +68,6 @@ impl JobRetry {
 pub struct JobRecord {
     pub id: String,
     pub kind: JobKind,
-    /// Заголовок для интерфейса, например «Подготовка «Survival»».
     pub title: String,
     pub instance_id: Option<String>,
     pub status: JobStatus,
@@ -82,8 +76,6 @@ pub struct JobRecord {
     pub total: u64,
     pub percent: f64,
     pub error: Option<String>,
-    /// Аргументы для повтора. Заполняется только у задач, которые безопасно
-    /// запустить заново после ошибки.
     pub retry: Option<JobRetry>,
     pub created_at: String,
     pub updated_at: String,
@@ -109,7 +101,6 @@ impl Default for JobRecord {
     }
 }
 
-/// Описание новой задачи. Собирается командой до постановки в очередь.
 #[derive(Debug, Clone)]
 pub struct JobSpec {
     pub kind: JobKind,
@@ -143,8 +134,6 @@ const STATE_RUNNING: u8 = 0;
 const STATE_PAUSED: u8 = 1;
 const STATE_CANCELED: u8 = 2;
 
-/// Сигналы управления одной задачей. Проверяются в контрольных точках
-/// внутри загрузок, поэтому пауза и отмена срабатывают без разрыва файлов.
 pub struct JobControl {
     state: AtomicU8,
     started: AtomicBool,
@@ -194,8 +183,7 @@ impl JobControl {
         self.started.load(Ordering::Acquire)
     }
 
-    /// Ждёт снятия паузы. Возвращается сразу после отмены, чтобы вызывающий
-    /// код успел превратить её в ошибку.
+    // Returns immediately on cancel so the caller can turn it into an error.
     async fn wait_resumed(&self) {
         loop {
             if !self.is_paused() || self.is_canceled() {
@@ -206,8 +194,6 @@ impl JobControl {
     }
 }
 
-/// Контекст текущей задачи. Живёт в task-local, поэтому его видят все
-/// вложенные загрузки и установки, не протаскивая параметр через каждую функцию.
 #[derive(Clone)]
 pub struct JobContext {
     id: String,
@@ -234,7 +220,6 @@ struct RegistryInner {
     semaphore: Arc<Semaphore>,
 }
 
-/// Очередь задач установки. Клонируется дёшево: внутри `Arc`.
 #[derive(Clone)]
 pub struct JobsRegistry {
     inner: Arc<RegistryInner>,
@@ -264,8 +249,6 @@ impl JobsRegistry {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Поднимает историю с диска и помечает задачи, оборванные перезапуском.
-    /// Переключается на новую папку, если пользователь изменил `data_dir`.
     pub async fn ensure_loaded(&self, data_dir: &Path) {
         let path = AppPaths::jobs_file(data_dir);
         {
@@ -317,7 +300,6 @@ impl JobsRegistry {
         write_snapshot(&path, &snapshot);
     }
 
-    /// Текущий список задач: новые сверху.
     pub fn list(&self) -> Vec<JobRecord> {
         let state = self.lock();
         state
@@ -328,7 +310,6 @@ impl JobsRegistry {
             .collect()
     }
 
-    /// Есть ли в очереди выполняемые или поставленные на паузу задачи.
     pub async fn has_active(&self) -> bool {
         let state = self.lock();
         state
@@ -337,7 +318,6 @@ impl JobsRegistry {
             .any(|record| !record.status.is_terminal())
     }
 
-    /// Ставит задачу в очередь и возвращает её идентификатор и управление.
     fn register(&self, app: &AppHandle, spec: JobSpec) -> (String, Arc<JobControl>) {
         let control = Arc::new(JobControl::new());
         let id = uuid::Uuid::new_v4().to_string();
@@ -375,8 +355,6 @@ impl JobsRegistry {
         (id, control)
     }
 
-    /// Выполняет работу как задачу очереди. Пока задача ждёт свободный слот
-    /// или паузу, её команда остаётся в ожидании — интерфейс видит статус.
     pub async fn run<T, F, Fut>(
         &self,
         app: &AppHandle,
@@ -391,7 +369,7 @@ impl JobsRegistry {
         self.ensure_loaded(data_dir).await;
         let (id, control) = self.register(app, spec.clone());
 
-        // Не занимаем слот семафора и блокировку сборки, пока задача на паузе в очереди.
+        // Don't hold a semaphore permit or instance lock while paused before starting.
         loop {
             if control.is_canceled() {
                 self.finish(app, &id, JobStatus::Canceled, None);
@@ -418,8 +396,7 @@ impl JobsRegistry {
             return Err(AppError::Canceled);
         }
 
-        // Задачи на одну сборку идут строго по очереди: два одновременных
-        // импорта в одну папку оставили бы смешанные файлы и битые метаданные.
+        // Serialize jobs targeting the same instance so files and mod metadata stay consistent.
         let _instance_guard: Option<OwnedMutexGuard<()>> = match spec.instance_id.as_deref() {
             Some(instance_id) => {
                 let lock = {
@@ -505,8 +482,7 @@ impl JobsRegistry {
         let _ = app.emit(JOBS_EVENT, record);
     }
 
-    /// Обновление прогресса: пишется только в память и уходит в интерфейс.
-    /// Состояния и история при этом на диск не попадают — их пишут переходы.
+    // Emits live progress only without touching disk; state transitions persist snapshots.
     fn set_progress(&self, app: &AppHandle, id: &str, percent: f64, message: String) {
         let record = {
             let mut state = self.lock();
@@ -635,7 +611,6 @@ impl JobsRegistry {
         Ok(())
     }
 
-    /// Убирает завершённую задачу из истории.
     pub fn dismiss(&self, id: &str) -> AppResult<()> {
         let (snapshot, path) = {
             let mut state = self.lock();
@@ -707,8 +682,6 @@ async fn read_jobs_with_backup(path: &Path) -> Option<Vec<JobRecord>> {
     None
 }
 
-/// Запись очереди на диск под отдельным mutex, чтобы параллельные переходы
-/// разных задач не перетирали `.tmp` / `.bak`.
 fn write_snapshot(path: &Path, records: &[JobRecord]) {
     static SNAPSHOT_WRITE_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
     let _write_guard = SNAPSHOT_WRITE_LOCK
@@ -730,8 +703,6 @@ fn write_snapshot(path: &Path, records: &[JobRecord]) {
         return;
     }
 
-    // Прежняя версия становится резервной: оборванная запись не должна
-    // оставлять пустую очередь.
     let backup = path.with_extension("json.bak");
     if path.exists() {
         let _ = std::fs::remove_file(&backup);
@@ -740,8 +711,7 @@ fn write_snapshot(path: &Path, records: &[JobRecord]) {
     let _ = std::fs::rename(&tmp, path);
 }
 
-/// Контрольная точка внутри длинных операций. Без активной задачи ничего
-/// не делает, поэтому подходит для общих сервисов загрузки.
+/// No-op outside an active job task.
 pub async fn checkpoint() -> AppResult<()> {
     let Ok(context) = CURRENT_JOB.try_with(|context| context.clone()) else {
         return Ok(());
@@ -770,8 +740,7 @@ impl JobContext {
     }
 }
 
-/// Сообщает прогресс текущей задаче. Вызывается из сервисов, которые не
-/// знают о задачах напрямую; вне задачи просто ничего не происходит.
+/// No-op outside an active job task.
 pub fn progress(percent: f64, message: impl Into<String>) {
     let Ok(context) = CURRENT_JOB.try_with(|context| context.clone()) else {
         return;

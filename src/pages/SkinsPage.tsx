@@ -47,7 +47,6 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
     setError(t('Не удалось загрузить текстуру скина'));
   }, [t]);
 
-  // Выбранный аккаунт мог исчезнуть (выход, удаление) — переключаемся на первый.
   useEffect(() => {
     if (selectedId && microsoftAccounts.some((account) => account.id === selectedId)) return;
     setSelectedId(microsoftAccounts[0]?.id ?? null);
@@ -145,7 +144,6 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
         <MicrosoftRequired signingIn={signingIn} onSignIn={() => void signIn()} />
       ) : (
         <div className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-[264px_minmax(0,1fr)]">
-          {/* Список аккаунтов */}
           <aside className="deck-surface self-start overflow-hidden rounded-[14px]">
             <div className="border-b border-line px-4 py-2.5 text-[11px] font-medium text-faint">
               {t('Аккаунты Microsoft')}
@@ -198,7 +196,6 @@ export function SkinsPage({ initialAccountId }: { initialAccountId?: string | nu
             </div>
           </aside>
 
-          {/* Редактор */}
           <section className="deck-surface min-w-0 overflow-hidden rounded-[14px]">
             {loading ? (
               <div className="flex items-center justify-center gap-2 py-24 text-xs text-muted">

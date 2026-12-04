@@ -322,8 +322,7 @@ pub async fn install_mod(
     let dest = dest_dir.join(safe_name);
     let stage = crate::services::downloader::temp_path_for(&dest);
 
-    // Скачиваем и проверяем SHA-256 во временном файле: при ошибке старый мод
-    // остаётся целым.
+    // Download and verify into a staged temp file so the existing mod stays intact on failure.
     if let Err(err) =
         crate::services::downloader::download_file_fresh(&client, &file.url, &stage).await
     {
@@ -365,8 +364,7 @@ pub async fn install_mod(
         let mut meta_list: Vec<ModMetaEntry> = crate::storage::json_store::read_locked(&meta_path)
             .await
             .unwrap_or_default();
-        // Удаляем прежние версии того же проекта (включая `.disabled` и смену `kind`),
-        // не трогая файлы из нецелевых каталогов с тем же именем.
+        // Remove previous files for this project without deleting unrelated files in sibling dirs.
         let search_dirs = [
             dest_dir.clone(),
             paths.instance_horizon_mods_dir(data_dir, instance_id),

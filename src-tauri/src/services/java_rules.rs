@@ -1,6 +1,3 @@
-//! Утилиты для вычисления действующих правил библиотек и аргументов
-//! на основании текущей ОС и архитектуры.
-
 use crate::models::mojang::{Library, LibraryRule, OsRule};
 
 pub fn normalized_os() -> &'static str {
@@ -40,10 +37,7 @@ pub fn rule_matches_os(os_rule: &OsRule) -> bool {
     true
 }
 
-/// Проверяет шаблон `os.version` из манифеста (регулярное выражение Mojang)
-/// по строкам версии системы. Неизвестный шаблон считается совпавшим: раньше
-/// поле `version` игнорировалось целиком, и отсекать библиотеку из-за него хуже,
-/// чем сохранить прежнее поведение.
+/// Matches Mojang's `os.version` regex; invalid patterns fall back to true.
 fn os_version_matches(pattern: &str) -> bool {
     let mut versions: Vec<String> = [
         sysinfo::System::os_version(),
@@ -53,8 +47,7 @@ fn os_version_matches(pattern: &str) -> bool {
     .flatten()
     .collect();
 
-    // На Windows sysinfo часто отдаёт «10 (19045)», а манифесты Mojang
-    // проверяют «^10\.» — добавляем нормализованный точечный вид «10.0.19045».
+    // sysinfo on Windows reports `"10 (19045)"`, while Mojang regexes expect `"^10\\."`.
     if let Some(raw) = versions.first().cloned() {
         if let Some(dotted) = normalize_sysinfo_os_version(&raw) {
             versions.push(dotted);
@@ -96,8 +89,7 @@ fn version_matches(pattern: &str, version: &str) -> bool {
         .unwrap_or(true)
 }
 
-/// Вычисляет, действует ли правило для текущей системы.
-/// Опциональные feature-флаги (demo, custom_resolution, quick_play) в текущем запуске выключены.
+/// Optional feature flags (`demo`, `custom_resolution`, `quick_play`) remain disabled.
 pub fn rule_allows(rule: &LibraryRule) -> bool {
     if let Some(features) = &rule.features {
         if features.values().any(|&expected| expected) {
@@ -111,8 +103,7 @@ pub fn rule_allows(rule: &LibraryRule) -> bool {
     }
 }
 
-/// Последовательная оценка массива правил Mojang («последнее совпавшее правило
-/// побеждает»; если массив не пуст, начальное решение — `false`).
+/// Mojang rule evaluation: starts denied when non-empty; last matching rule wins.
 pub fn evaluate_rules(rules: &[LibraryRule]) -> bool {
     if rules.is_empty() {
         return true;
@@ -126,8 +117,6 @@ pub fn evaluate_rules(rules: &[LibraryRule]) -> bool {
     allowed
 }
 
-/// Итоговое решение: разрешено ли использование библиотеки.
-/// Семантика Mojang: по умолчанию запрещено, если есть хоть одно правило.
 pub fn library_allows(lib: &Library) -> bool {
     match &lib.rules {
         None => true,
@@ -178,12 +167,10 @@ mod tests {
 
     #[test]
     fn os_version_rules_follow_manifest_patterns() {
-        // Основные шаблоны Mojang: Windows 10+ и старые macOS.
         assert!(version_matches("^10\\.", "10.0.22631"));
         assert!(!version_matches("^10\\.", "11.0.1"));
         assert!(version_matches("^14\\.", "14.5.0"));
         assert!(!version_matches("^14\\.", "15.0"));
-        // Неизвестный шаблон не отсекает библиотеку.
         assert!(version_matches("not a regex (", "10.0"));
         assert!(version_matches(
             "^10\\.",

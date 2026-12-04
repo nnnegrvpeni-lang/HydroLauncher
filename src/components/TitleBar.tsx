@@ -46,7 +46,6 @@ interface TitleBarProps {
   onQuickAddAccount: () => void;
 }
 
-/** Верхняя панель управления: навигация, профиль игрока и кнопки окна. */
 export function TitleBar({ page, onNavigate, onQuickAddAccount }: TitleBarProps) {
   const store = useAccountsStore((s) => s.store);
   const activeAccount = useAccountsStore((s) => s.activeAccount);
@@ -97,7 +96,6 @@ export function TitleBar({ page, onNavigate, onQuickAddAccount }: TitleBarProps)
       data-tauri-drag-region
       className="relative z-30 flex h-12 shrink-0 items-center justify-between border-b border-line bg-surface/45 px-4 backdrop-blur-2xl select-none"
     >
-      {/* Левая группа: логотип и режимы */}
       <div className="flex items-center gap-3.5">
         <div data-tauri-drag-region className="flex items-center gap-2.5 pr-1">
           <img src="/icon.png" alt="" className="h-6 w-6 object-contain" />
@@ -135,7 +133,6 @@ export function TitleBar({ page, onNavigate, onQuickAddAccount }: TitleBarProps)
         </nav>
       </div>
 
-      {/* Правая группа: профиль, управление окном */}
       <div className="flex items-center gap-2.5">
         <DownloadsButton />
         {launcherUpdate && (

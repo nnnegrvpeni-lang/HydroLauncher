@@ -1,8 +1,8 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Документация и сборка из исходников
+  - name: Documentation & Building from Source
     url: https://github.com/nnnegrvpeni-lang/HydroLauncher#readme
-    about: Требования, запуск в dev-режиме и структура проекта
-  - name: Список изменений
+    about: Requirements, development setup, and project structure
+  - name: Changelog
     url: https://github.com/nnnegrvpeni-lang/HydroLauncher/blob/main/CHANGELOG.md
-    about: Что уже исправлено и добавлено по версиям
+    about: Release notes and bug fixes across versions

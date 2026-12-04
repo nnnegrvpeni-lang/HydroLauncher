@@ -1,10 +1,3 @@
-//! `hydro-cli` — headless-режим HydroLauncher.
-//!
-//! Работает с той же папкой данных и теми же сервисами, что и десктопное
-//! приложение, но без окна и событий прогресса. Предназначен для скриптов и
-//! проверки состояния лаунчера: список сборок, отчёт по хранилищу, импорт и
-//! экспорт архивов.
-
 use hydro_launcher_lib::error::{AppError, AppResult};
 use hydro_launcher_lib::services::{
     drop_service, instance_archive_service, instance_service, modrinth_service, settings_service,
@@ -188,8 +181,6 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
     })
 }
 
-/// Папка данных: явный `--data-dir` важнее настройки, а настройка — значения
-/// по умолчанию. Правило совпадает с десктопным приложением.
 async fn resolve_data_dir(paths: &AppPaths, override_dir: Option<PathBuf>) -> AppResult<PathBuf> {
     let dir = match override_dir {
         Some(dir) => dir,

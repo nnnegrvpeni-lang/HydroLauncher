@@ -9,7 +9,6 @@ import { useNotifyStore } from '../stores/notifyStore';
 import { cn } from '../utils/cn';
 import { ProgressBar } from './ui/ProgressBar';
 
-/** Всплывающие стеклянные уведомления в правом верхнем углу. */
 export function ToastHost() {
   const progress = useLaunchStore((s) => s.progress);
   const clearProgress = useLaunchStore((s) => s.clearProgress);
@@ -19,7 +18,6 @@ export function ToastHost() {
   const dismissNotice = useNotifyStore((s) => s.dismiss);
   const { t, language } = useI18n();
 
-  // Автоматически скрываем уведомление об ошибке через 3 секунды
   useEffect(() => {
     if (!error) return;
     const timer = window.setTimeout(() => {

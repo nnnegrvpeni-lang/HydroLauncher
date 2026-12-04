@@ -10,9 +10,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 use tokio::process::Command;
 
-/// `java -version` не должен вешать интерфейс: зависший процесс убиваем.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// Повторно опрашивать ту же Java на каждом запуске незачем.
 const PROBE_TTL: Duration = Duration::from_secs(10 * 60);
 
 type ProbeCacheEntry = (Instant, Option<SystemTime>, JavaRuntime);
@@ -137,8 +135,6 @@ impl JavaService {
         Ok(result)
     }
 
-    /// Скачивает рантайм заново. Замок на мажорную версию не даёт двум
-    /// запускам одновременно распаковывать архивы в одну папку.
     pub async fn download_runtime(
         &self,
         paths: &AppPaths,
@@ -160,8 +156,7 @@ impl JavaService {
         let runtimes_dir = paths.runtimes_dir(data_dir);
         tokio::fs::create_dir_all(&runtimes_dir).await?;
 
-        // Качаем и распаковываем во временную папку, чтобы не удалять рабочий
-        // рантайм до подтверждения, что новый архив скачался и исправен.
+        // Extract to a staging dir so an existing runtime stays intact until verified.
         let stage_dir = runtimes_dir.join(format!(
             ".tmp-jdk-{}-{}",
             major_version,
@@ -211,8 +206,6 @@ impl JavaService {
         Ok(runtime)
     }
 
-    /// Возвращает существующий управляемый рантайм нужной мажорной версии
-    /// или скачивает и распаковывает его.
     pub async fn ensure_runtime(
         &self,
         paths: &AppPaths,
@@ -227,7 +220,7 @@ impl JavaService {
         }
 
         let _guard = lock_key(&format!("java-install:{major_version}")).await;
-        // Пока ждали замок, рантайм мог скачать другой запуск.
+        // Re-check in case another concurrent task finished installing while waiting.
         if let Some(existing) = self
             .find_managed_runtime(paths, data_dir, major_version)
             .await?
@@ -251,7 +244,6 @@ impl JavaService {
             .find(|runtime| runtime.major_version == major_version))
     }
 
-    /// Определяет имя архива (если нужно отдельно от загрузки).
     #[allow(dead_code)]
     async fn resolve_archive_name(&self, _url: &str, major_version: u32) -> AppResult<String> {
         Ok(default_archive_name(major_version))
@@ -264,7 +256,6 @@ impl Default for JavaService {
     }
 }
 
-/// Прямой redirect-endpoint Adoptium, отдающий архив последнего GA-релиза JRE.
 fn adoptium_binary_url(major_version: u32) -> String {
     format!(
         "{}/binary/latest/{}/ga/{}/{}/jre/hotspot/normal/eclipse?project=jdk",
@@ -364,9 +355,7 @@ pub async fn probe_java(exec: &Path) -> AppResult<JavaRuntime> {
         )));
     }
 
-    // java -version пишет сведения о версии в stderr. Первой строкой может
-    // быть предупреждение (JAVA_TOOL_OPTIONS, _JAVA_OPTIONS), поэтому ищем
-    // именно строку с версией, а не берём первую попавшуюся.
+    // Skip leading warnings (JAVA_TOOL_OPTIONS / _JAVA_OPTIONS) when reading `java -version`.
     let stderr = String::from_utf8_lossy(&output.stderr);
     let version_line = first_version_line(&stderr);
 
@@ -412,7 +401,6 @@ fn first_version_line(output: &str) -> String {
 }
 
 fn parse_java_version(version_line: &str) -> AppResult<(String, u32)> {
-    // Примеры: 'java version "17.0.11"' | 'openjdk version "21.0.3"'
     let quoted = version_line
         .split('"')
         .nth(1)
@@ -425,8 +413,7 @@ fn parse_java_version(version_line: &str) -> AppResult<(String, u32)> {
         .to_string();
 
     let major: u32 = if quoted.starts_with("1.") {
-        // Старая схема: 1.8.0_401 — это Java 8, а не Java 1. Иначе поиск
-        // установленной Java 8 по majorVersion из манифеста не сработает.
+        // Legacy versioning: `1.8.0_401` is Java 8.
         quoted
             .split('.')
             .nth(1)
@@ -524,8 +511,6 @@ mod tests {
             parse_java_version("java version \"17.0.11\" 2024-04-16").unwrap(),
             ("17.0.11".into(), 17)
         );
-        // 1.8 — это Java 8: иначе установленная Java 8 не находится по
-        // majorVersion из манифеста и лаунчер качает её заново.
         assert_eq!(
             parse_java_version("java version \"1.8.0_401\"").unwrap(),
             ("1.8.0_401".into(), 8)

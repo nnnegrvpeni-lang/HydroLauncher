@@ -41,7 +41,6 @@ export const useUpdateStore = create<UpdateState>((set) => ({
     try {
       localStorage.setItem(DISMISSED_KEY, version);
     } catch {
-      // localStorage может быть недоступен — уведомление просто не запомнится
     }
     set({ dismissedVersion: version });
   },
@@ -62,7 +61,6 @@ export function useInitLauncherUpdate() {
   }, []);
 }
 
-/** Возвращает информацию об обновлении, если её стоит показывать. */
 export function useLauncherUpdate(): LauncherUpdateInfo | null {
   const info = useUpdateStore((s) => s.info);
   const dismissed = useUpdateStore((s) => s.dismissedVersion);

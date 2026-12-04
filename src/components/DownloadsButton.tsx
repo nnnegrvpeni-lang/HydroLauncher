@@ -158,7 +158,6 @@ function JobButton({
   );
 }
 
-/** Кнопка загрузок в заголовке: компактная панель без модальных окон. */
 export function DownloadsButton() {
   const jobs = useJobsStore((s) => s.jobs);
   const { t, tf } = useI18n();

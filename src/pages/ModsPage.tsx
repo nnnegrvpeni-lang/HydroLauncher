@@ -168,14 +168,9 @@ function isInstanceCompatible(
   return { compatible: true };
 }
 
-/**
- * Рендер описания Modrinth с поддержкой изображений (`![alt](url)` и `<img src="...">`),
- * заголовков, списков и абзацев.
- */
 function ModBodyMarkdown({ body }: { body: string }) {
   const { t } = useI18n();
   const blocks = useMemo(() => {
-    // Преобразуем HTML-картинки <img src="..." ...> в markdown-формат перед очисткой тегов
     const withMdImages = body.replace(
       /<img[^>]*\ssrc=["']([^"']+)["'][^>]*>/gi,
       '\n\n![]($1)\n\n',
@@ -203,7 +198,6 @@ function ModBodyMarkdown({ body }: { body: string }) {
   return (
     <div className="space-y-3.5 text-[13px] leading-relaxed text-muted">
       {blocks.slice(0, 60).map((block, idx) => {
-        // Изображение вида ![alt](url)
         const imgMatch = block.match(/^!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)$/);
         if (imgMatch) {
           return (
@@ -221,7 +215,6 @@ function ModBodyMarkdown({ body }: { body: string }) {
           );
         }
 
-        // Внутри абзаца могут быть inline-картинки — вытащим их отдельно
         if (/!\[[^\]]*\]\(https?:\/\/[^)\s]+\)/.test(block)) {
           const parts = block.split(/(!\[[^\]]*\]\(https?:\/\/[^)\s]+\))/g).filter(Boolean);
           return (
@@ -282,7 +275,6 @@ function ModBodyMarkdown({ body }: { body: string }) {
   );
 }
 
-/** Страница каталога модов Modrinth с пагинацией и полноэкранной карточкой мода. */
 export function ModsPage({
   targetInstanceId,
   onClearTargetInstance,
@@ -328,7 +320,6 @@ export function ModsPage({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Установленные моды целевой сборки (если перешли из конкретной сборки)
   const targetInstance = useMemo(
     () => (targetInstanceId ? instances.find((i) => i.id === targetInstanceId) ?? null : null),
     [instances, targetInstanceId],
@@ -340,7 +331,6 @@ export function ModsPage({
     () => new Set(),
   );
 
-  // Модалка выбора совместимой сборки (когда targetInstance не задан)
   const [installTarget, setInstallTarget] = useState<{
     projectId: string;
     projectType?: string;
@@ -356,7 +346,6 @@ export function ModsPage({
   const [installedIntoIds, setInstalledIntoIds] = useState<Set<string>>(new Set());
   const [installError, setInstallError] = useState<string | null>(null);
 
-  // Полноэкранная карточка мода
   const [detailHit, setDetailHit] = useState<ModrinthSearchHit | null>(null);
   const [detailProject, setDetailProject] = useState<ModrinthProjectDetails | null>(null);
   const [detailVersions, setDetailVersions] = useState<ModrinthVersionInfo[]>([]);
@@ -365,7 +354,6 @@ export function ModsPage({
   const searchSeqRef = useRef(0);
   const detailSeqRef = useRef(0);
 
-  // Подгружаем каталог версий, если он ещё не в кэше
   useEffect(() => {
     if (!versionCatalog) {
       void ensureVersionCatalog().catch(() => {});
@@ -376,7 +364,6 @@ export function ModsPage({
   const notify = useNotifyStore((s) => s.push);
   const { t, tf, language } = useI18n();
 
-  // Подгружаем поддерживаемые версии выбранного модлоадера и сбрасываем несовместимую версию игры
   useEffect(() => {
     if (loaderFilter === 'all') return;
     if (!loaderSupportedMc[loaderFilter]) {
@@ -392,7 +379,6 @@ export function ModsPage({
     }
   }, [loaderFilter, gameVersionFilter, loaderSupportedMc]);
 
-  // При смене целевой сборки или источника закрываем открытую детальную карточку
   useEffect(() => {
     detailSeqRef.current += 1;
     setDetailHit(null);
@@ -401,7 +387,6 @@ export function ModsPage({
     setDetailLoading(false);
   }, [targetInstanceId, catalogSource]);
 
-  // При смене фильтров сбрасываем страницу на 0
   useEffect(() => {
     setPage(0);
   }, [
@@ -577,7 +562,6 @@ export function ModsPage({
     hit: ModrinthSearchHit,
     version?: ModrinthVersionInfo,
   ) => {
-    // Если открыт каталог для конкретной сборки — ставим сразу в неё в 1 клик
     if (targetInstance) {
       if (running.get(targetInstance.id)) {
         setError(t('Остановите игру перед установкой модов'));
@@ -610,7 +594,6 @@ export function ModsPage({
       return;
     }
 
-    // Иначе показываем окно выбора совместимых сборок
     const hitLoaders =
       catalogSource === 'horizon'
         ? ['horizon']
@@ -767,7 +750,6 @@ export function ModsPage({
     return { compatible, incompatible };
   }, [installTarget, instances, running]);
 
-  // Полноэкранная карточка мода (как на Modrinth)
   if (detailHit) {
     const icon = detailProject?.iconUrl ?? detailHit.iconUrl;
     const isInstalledInTarget =
@@ -803,7 +785,6 @@ export function ModsPage({
         )}
 
         <div className="mt-5 grid grid-cols-1 gap-6 lg:grid-cols-[300px_1fr]">
-          {/* Левая колонка — паспорт мода */}
           <aside className="space-y-4">
             <div className="deck-surface rounded-[14px] p-5">
               <div className="flex items-start gap-3.5">
@@ -915,7 +896,6 @@ export function ModsPage({
             </div>
           </aside>
 
-          {/* Правая колонка — вкладки Описание / Версии / Галерея */}
           <section className="deck-surface min-w-0 rounded-[14px] p-5">
             <div className="flex items-center gap-1 border-b border-line pb-3">
               <button
@@ -1132,7 +1112,6 @@ export function ModsPage({
         </div>
       )}
 
-      {/* Поиск и фильтры */}
       <div className="mt-5 flex flex-wrap items-center gap-2.5">
         <div className="relative min-w-[260px] flex-1">
           <Search
@@ -1415,7 +1394,6 @@ export function ModsPage({
               })}
             </div>
 
-            {/* Пагинация */}
             {totalPages > 1 && (
               <div className="mt-6 flex items-center justify-between border-t border-line pt-4">
                 <p className="font-mono text-xs text-faint">
@@ -1472,7 +1450,6 @@ export function ModsPage({
         )}
       </div>
 
-      {/* Модалка выбора совместимой сборки при установке мода */}
       <Modal
         open={installTarget !== null}
         onClose={() => setInstallTarget(null)}

@@ -77,37 +77,37 @@ jobs:
           tagName: ${{ github.ref_name }}
           releaseName: HydroLauncher ${{ github.ref_name }}
           releaseBody: |
-            HydroLauncher ${{ github.ref_name }}: Windows, Linux и macOS.
+            HydroLauncher ${{ github.ref_name }} for Windows, Linux, and macOS.
 
-            ### Что нового
-            Полный список изменений — в [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md).
+            ### What's Changed
+            See [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/main/CHANGELOG.md) for the full list of changes.
 
             ### Windows
-            - `HydroLauncher_*_x64-setup.exe` — обычный установщик (NSIS), рекомендуется большинству.
-            - `HydroLauncher_*_x64_en-US.msi` — MSI для установки через GPO или командную строку.
-            - `HydroLauncher_*_x64_portable.exe` — портативная версия без установки.
+            - `HydroLauncher_*_x64-setup.exe` — NSIS installer (recommended for most users).
+            - `HydroLauncher_*_x64_en-US.msi` — MSI installer for GPO or CLI deployment.
+            - `HydroLauncher_*_x64_portable.exe` — standalone portable executable.
 
-            Установщик проверяет Microsoft Edge WebView2 и при отсутствии ставит его сам (нужен интернет). На Windows 11 runtime уже установлен.
+            The installer checks for Microsoft Edge WebView2 and installs it automatically if missing (internet required). Windows 11 includes it by default.
 
             ### Linux (x86_64)
-            - `HydroLauncher_*_amd64.deb` — пакет для Debian/Ubuntu.
-            - `HydroLauncher_*_amd64.AppImage` — портативный запуск: `chmod +x` и запустить файл.
+            - `HydroLauncher_*_amd64.deb` — Debian/Ubuntu package.
+            - `HydroLauncher_*_amd64.AppImage` — portable image: `chmod +x` and run.
 
-            Нужен WebKitGTK 4.1 (в свежих дистрибутивах уже есть).
+            Requires WebKitGTK 4.1 (included in recent distributions).
 
-            ### macOS (universal: Apple Silicon и Intel)
-            - `HydroLauncher_*.dmg` — перетащите приложение в Applications.
+            ### macOS (universal: Apple Silicon & Intel)
+            - `HydroLauncher_*.dmg` — drag HydroLauncher into Applications.
 
-            Сборка не подписана сертификатом Apple. Если Gatekeeper её блокирует: правый клик → «Открыть» или `xattr -cr /Applications/HydroLauncher.app`.
+            Builds are unsigned; if Gatekeeper blocks launch, right-click → Open or run `xattr -cr /Applications/HydroLauncher.app`.
 
-            ### Horizon
-            Java Edition работает на всех платформах. Horizon зависит от наличия бинарников движка под вашу ОС в его релизах; на Windows они есть всегда.
+            ### Horizon Engine
+            Java Edition works on all platforms. Horizon depends on prebuilt engine binaries matching your OS in Horizon releases (always available on Windows).
 
-            ### Проверка файлов
-            SHA-256 всех файлов лежит в `SHA256SUMS.txt` и рядом с каждым asset на этой странице.
+            ### Checksums
+            SHA-256 digests for all assets are available in `SHA256SUMS.txt` and on this release page.
 
-            ### Обратная связь
-            Баги и предложения — в [Issues](https://github.com/${{ github.repository }}/issues/new/choose).
+            ### Feedback
+            Report bugs or request features in [Issues](https://github.com/${{ github.repository }}/issues/new/choose).
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}
@@ -138,8 +138,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # GitHub сам считает SHA-256 для загруженных ассетов, поэтому
-          # скачивать файлы ради контрольных сумм не нужно.
+          # GitHub computes SHA-256 digests automatically for uploaded assets.
           gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" \
             --jq '.assets[]
               | select(.name | startswith("HydroLauncher_"))

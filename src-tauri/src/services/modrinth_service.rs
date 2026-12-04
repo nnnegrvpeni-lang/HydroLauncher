@@ -8,8 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// Предел размера `.mrpack`: архив читается в память целиком, и без лимита
-/// подменённый или повреждённый файл мог бы исчерпать память.
 const MAX_MRPACK_BYTES: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,8 +43,6 @@ pub struct InstalledModFile {
     pub icon_url: Option<String>,
     pub version_id: Option<String>,
     pub version_number: Option<String>,
-    /// SHA-1 на момент установки: нужен, чтобы отличить обновление от
-    /// локально изменённого файла.
     pub sha1: Option<String>,
 }
 
@@ -59,8 +55,6 @@ pub struct ModMetaEntry {
     pub icon_url: Option<String>,
     pub version_id: String,
     pub version_number: String,
-    /// SHA-1 скачанного файла на момент установки: по нему видно, менялся
-    /// ли файл вручную, и нужен ли он вообще для обновления.
     #[serde(default)]
     pub sha1: Option<String>,
 }
@@ -457,7 +451,7 @@ async fn install_mod_inner(
 
         let mut versions: Vec<ApiVersion> = response.json().await?;
         if versions.is_empty() && !is_mod {
-            // Шейдеры и ресурспаки часто совместимы с соседними версиями, пробуем без фильтра версии
+            // Shaders and resourcepacks often work across adjacent MC versions; retry unfiltered.
             let fallback: Vec<ApiVersion> = client
                 .get(&url)
                 .header("User-Agent", crate::services::downloader::USER_AGENT)
@@ -468,8 +462,6 @@ async fn install_mod_inner(
                 .await?;
             versions = fallback;
         }
-        // Канал обновлений отсекает бета- и альфа-сборки: без этого
-        // «стабильный» лаунчер приносил бы пользователю чужие эксперименты.
         versions
             .retain(|version| channel.allows(version.version_type.as_deref().unwrap_or("release")));
         versions.into_iter().next().ok_or_else(|| {
@@ -510,8 +502,7 @@ async fn install_mod_inner(
     };
     tokio::fs::create_dir_all(&dest_dir).await?;
 
-    // Скачиваем до правки списка: при сбое загрузки метаданные не будут
-    // ссылаться на отсутствующий файл.
+    // Download before mutating mods-meta.json so failed downloads don't leave dangling entries.
     let dest = dest_dir.join(safe_name);
     let sha1 = file.hashes.get("sha1").map(String::as_str);
     crate::services::jobs::progress(35.0, format!("Скачивание {safe_name}…"));
@@ -530,9 +521,7 @@ async fn install_mod_inner(
         sha1: sha1.map(str::to_string),
     };
 
-    // Список модов читают и правят несколько команд: держим замок файла на
-    // всё время read-modify-write, иначе установка теряет чужие записи, а
-    // старый файл проекта удаляется по устаревшему списку.
+    // Hold the file lock across the entire read-modify-write cycle.
     let meta_path = paths
         .instance_dir(data_dir, &instance.id)
         .join("mods-meta.json");
@@ -561,7 +550,6 @@ async fn install_mod_inner(
         meta_list
     };
 
-    // Автоматически устанавливаем обязательные (required) зависимости мода
     if is_mod {
         for dep in &chosen.dependencies {
             if dep.dependency_type != "required" {
@@ -598,9 +586,6 @@ async fn install_mod_inner(
     })
 }
 
-/// Удаляет файлы прошлых версий того же проекта из всех папок контента:
-/// имя файла у новой версии обычно другое, и без этого в сборке оставались
-/// бы два мода сразу.
 async fn remove_previous_mod_files(
     paths: &AppPaths,
     data_dir: &Path,
@@ -729,7 +714,7 @@ pub async fn list_installed_mods(
         return Ok(Vec::new());
     }
 
-    // Для .jar файлов без метаданных определяем проект и версию по SHA-1 через Modrinth API
+    // Identify unmanaged .jar files on Modrinth by SHA-1.
     let mut missing_hashes: Vec<(String, String)> = Vec::new();
     for (name, _, _, path) in &files {
         if !name.ends_with(".jar") && !name.ends_with(".jar.disabled") {
@@ -955,12 +940,9 @@ pub struct ModUpdateInfo {
     pub current_version_number: String,
     pub latest_version_id: String,
     pub latest_version_number: String,
-    /// `release`, `beta` или `alpha` — показывается в предпросмотре.
     pub latest_channel: String,
     pub latest_file_size: u64,
     pub latest_published: Option<String>,
-    /// Локальный файл не совпадает с тем, что был скачан: пользователь
-    /// заменил мод вручную, и обновление перезапишет его.
     pub local_modified: bool,
 }
 
@@ -1033,8 +1015,7 @@ pub async fn check_mod_updates(
             let versions_json = versions_json.clone();
             let loader_param = loader_param.clone();
             async move {
-                // Сравниваем файл с хэшем, записанным при установке: подменённый
-                // вручную мод нельзя молча перезаписывать.
+                // Warn before overwriting manually modified mods.
                 let local_sha1 =
                     match find_installed_file(&paths, &data_dir, &instance_id, &mod_item.file_name)
                     {
@@ -1075,7 +1056,6 @@ pub async fn check_mod_updates(
                         }
                     }
                 }
-                // Канал отсекает бета- и альфа-версии до выбора «последней».
                 let latest = list
                     .into_iter()
                     .find(|v| channel.allows(v.version_type.as_deref().unwrap_or("release")))?;
@@ -1089,7 +1069,7 @@ pub async fn check_mod_updates(
                     .or_else(|| latest.files.first());
                 let latest_sha1 = file.and_then(|f| f.hashes.get("sha1")).cloned();
 
-                // Версию могли перезалить с тем же файлом: если SHA-1 совпадает, обновлять нечего.
+                // Skip if the latest version re-uploaded the exact same file hash.
                 if latest_sha1.is_some() && latest_sha1 == local_sha1 {
                     return None;
                 }
@@ -1261,7 +1241,6 @@ async fn install_mrpack_from_bytes(
         return Err(err.into());
     }
 
-    // Распаковываем overrides/, затем client-overrides/ (клиентские имеют приоритет)
     crate::services::jobs::checkpoint().await?;
     crate::services::jobs::progress(10.0, "Распаковка файлов сборки…");
     let bytes_clone = bytes;
@@ -1277,7 +1256,6 @@ async fn install_mrpack_from_bytes(
         return Err(err);
     }
 
-    // Скачиваем файлы модпака параллельно, но не больше лимита одновременных загрузок.
     crate::services::jobs::checkpoint().await?;
     crate::services::jobs::progress(35.0, "Загрузка файлов модпака…");
     let client = crate::services::downloader::build_client()?;
@@ -1316,9 +1294,6 @@ async fn install_mrpack_from_bytes(
     Ok(instance)
 }
 
-/// Путь файла из `modrinth.index.json` обязан остаться внутри папки игры.
-/// В чужих архивах встречаются абсолютные пути, диск и `..`, а `join` с ними
-/// пишет мимо сборки.
 fn safe_mrpack_relative_path(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
     let path = Path::new(&normalized);
@@ -1339,7 +1314,6 @@ fn safe_mrpack_relative_path(raw: &str) -> Option<PathBuf> {
     }
 }
 
-/// Удаляет частично установленную сборку модпака, чтобы не оставлять мусор в списке.
 async fn rollback_mrpack_install(paths: &AppPaths, data_dir: &Path, instance_id: &str) {
     let _ = crate::services::instance_service::delete_instance(paths, data_dir, instance_id).await;
 }
@@ -1351,8 +1325,6 @@ pub struct ExportedMrpack {
     pub size_bytes: u64,
 }
 
-/// Собирает `.mrpack` из установленной сборки: известные моды Modrinth
-/// описываются ссылками на скачивание, всё остальное кладётся в `overrides/`.
 pub async fn export_instance_mrpack(
     paths: &AppPaths,
     data_dir: &Path,
@@ -1404,7 +1376,6 @@ pub async fn export_instance_mrpack(
         }
     }
 
-    // Настройки и ресурспаки переносим как есть, иначе сборка потеряет конфиги.
     let options_txt = game_dir.join("options.txt");
     if options_txt.is_file() {
         overrides.push(("options.txt".to_string(), options_txt));
@@ -1505,7 +1476,6 @@ fn mrpack_dependencies(instance: &Instance) -> serde_json::Value {
     serde_json::Value::Object(deps)
 }
 
-/// Ищет файл версии на Modrinth, проверяя реальный SHA-1 на диске.
 async fn resolve_mrpack_file(
     client: &reqwest::Client,
     meta_list: &[ModMetaEntry],
@@ -1581,7 +1551,6 @@ fn write_mrpack(
     Ok(())
 }
 
-/// Копирует локальный `.jar` в папку модов и пытается распознать его на Modrinth.
 pub async fn install_local_mod(
     paths: &AppPaths,
     data_dir: &Path,
@@ -1636,7 +1605,6 @@ pub async fn install_local_mod(
 }
 
 fn extract_mrpack_overrides(bytes: &[u8], game_dir: &Path) -> AppResult<()> {
-    // Защита от zip-бомбы: модпак не должен уметь заполнить диск.
     const MAX_OVERRIDE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
     const MAX_OVERRIDE_ENTRIES: usize = 20_000;
 
@@ -1708,7 +1676,6 @@ mod tests {
             safe_mrpack_relative_path("mods\\example.jar"),
             Some(PathBuf::from("mods").join("example.jar"))
         );
-        // В чужих модпаках встречаются абсолютные пути и переходы вверх.
         assert!(safe_mrpack_relative_path("../outside.jar").is_none());
         assert!(safe_mrpack_relative_path("mods/../../outside.jar").is_none());
         assert!(safe_mrpack_relative_path("").is_none());
@@ -1726,7 +1693,7 @@ mod tests {
             let cursor = std::io::Cursor::new(&mut raw);
             let mut zip = zip::ZipWriter::new(cursor);
             let opts = zip::write::SimpleFileOptions::default();
-            // Специально кладём client-overrides раньше overrides в архиве.
+            // Write client-overrides first so zip ordering doesn't matter.
             zip.start_file("client-overrides/config/a.txt", opts)
                 .unwrap();
             zip.write_all(b"client").unwrap();

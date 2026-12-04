@@ -5,7 +5,6 @@ use crate::storage::paths::AppPaths;
 use std::path::PathBuf;
 use tauri::State;
 
-/// Не даёт менять файлы сборки, пока игра пишет в них.
 pub async fn ensure_instance_idle(registry: &LaunchRegistry, instance_id: &str) -> AppResult<()> {
     if registry.contains(instance_id).await {
         return Err(AppError::Validation(
@@ -15,9 +14,7 @@ pub async fn ensure_instance_idle(registry: &LaunchRegistry, instance_id: &str) 
     Ok(())
 }
 
-/// Занимает слот сборки на время разрушительной операции. Проверка «сборка
-/// свободна» и сама операция выполняются без окна, в которое мог бы вклиниться
-/// запуск: иначе игра стартовала бы с файлами, которые сейчас перезаписываются.
+/// Atomically claims the instance slot across check + action to prevent concurrent launches.
 pub async fn with_instance_reserved<T, F>(
     registry: &LaunchRegistry,
     instance_id: &str,
@@ -42,8 +39,6 @@ pub async fn resolve_data_dir(state: &State<'_, AppState>) -> AppResult<(AppPath
     Ok((paths, data_dir))
 }
 
-/// Вычисляет актуальную папку данных: пользовательская настройка
-/// или системная директория приложения по умолчанию.
 pub async fn data_dir(paths: &AppPaths, state: &State<'_, AppState>) -> AppResult<PathBuf> {
     let cached = {
         let settings_guard = state.settings.lock().await;
@@ -66,7 +61,6 @@ pub async fn data_dir(paths: &AppPaths, state: &State<'_, AppState>) -> AppResul
     Ok(data)
 }
 
-/// Проверяет `instance_id` на обход путей и существование в `instances.json`.
 pub async fn verify_instance(
     paths: &AppPaths,
     data_dir: &std::path::Path,

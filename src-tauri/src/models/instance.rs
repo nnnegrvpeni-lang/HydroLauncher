@@ -32,9 +32,7 @@ pub(crate) fn default_background() -> String {
     String::new()
 }
 
-/// Версии попадают в имена папок, профилей и URL, поэтому принимаем только
-/// безопасный набор символов. Иначе версия вида `../../evil` из импортированного
-/// архива увела бы запись файлов за пределы каталога лаунчера.
+/// Accepts only safe path/URL token characters since versions appear in directory names.
 pub fn sanitize_version_token(value: &str) -> Option<String> {
     let trimmed = value.trim();
     if trimmed.is_empty()
@@ -55,8 +53,6 @@ pub fn sanitize_version_token(value: &str) -> Option<String> {
     }
 }
 
-/// `default` на уровне структуры: добавление нового поля не ломает уже
-/// сохранённые сборки, отсутствующие значения берутся из `Default`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Instance {
@@ -72,10 +68,8 @@ pub struct Instance {
     pub java_path_override: Option<String>,
     pub jvm_args: Vec<String>,
     pub game_args: Vec<String>,
-    /// ID иллюстрации в `public/instance-icons` (например, `grass_block`).
     #[serde(default = "default_icon")]
     pub icon: String,
-    /// ID градиентного фона (например, `purple`).
     #[serde(default = "default_background")]
     pub background: String,
     pub created_at: String,

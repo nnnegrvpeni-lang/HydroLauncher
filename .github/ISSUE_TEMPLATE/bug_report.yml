@@ -1,82 +1,84 @@
-name: Сообщение об ошибке
-description: Лаунчер падает, сборка не запускается или что-то работает не так
+name: Bug Report
+description: Launcher crash, launch failure, or unexpected behavior
 title: "[Bug]: "
 labels: ["bug"]
 body:
   - type: markdown
     attributes:
       value: |
-        Спасибо за отчёт. Чем точнее описание, тем быстрее получится починить.
+        Thanks for reporting an issue. The more details you share, the faster it can be fixed.
 
-        Перед отправкой проверьте, что используете последнюю версию, и поищите похожие issues.
-        Не прикладывайте токены, пароли и личные пути, если они не нужны для проблемы.
+        Please check that you are on the latest release and search existing issues first.
+        Do not include tokens, passwords, or sensitive personal paths.
 
   - type: input
     id: launcher-version
     attributes:
-      label: Версия лаунчера
-      description: Указана в настройках → «О программе»
-      placeholder: "0.2.0"
+      label: Launcher Version
+      description: Found in Settings → About
+      placeholder: "0.2.7"
     validations:
       required: true
 
   - type: dropdown
     id: os
     attributes:
-      label: Операционная система
+      label: Operating System
       options:
         - Windows 11
         - Windows 10
-        - Другая (укажите в описании)
+        - Linux
+        - macOS
+        - Other (specify below)
     validations:
       required: true
 
   - type: dropdown
     id: engine
     attributes:
-      label: Движок сборки
+      label: Instance Engine
       options:
         - Java Edition (Vanilla, Fabric, Forge, NeoForge, Quilt)
         - Horizon (Rust)
-        - Не относится к запуску игры
+        - Not related to launching the game
     validations:
       required: true
 
   - type: input
     id: instance
     attributes:
-      label: Сборка
-      description: Название, версия Minecraft и версия модлоадера
+      label: Instance
+      description: Name, Minecraft version, and mod loader version
       placeholder: "Survival, 1.21.4, Fabric 0.16.9"
 
   - type: textarea
     id: what-happened
     attributes:
-      label: Что произошло
-      description: Опишите фактическое поведение и текст ошибки, если он был
-      placeholder: "Нажимаю «Играть», окно закрывается, игра не запускается…"
+      label: What happened?
+      description: Describe actual behavior and any error messages
+      placeholder: "Clicking Play closes the window and the game never starts..."
     validations:
       required: true
 
   - type: textarea
     id: steps
     attributes:
-      label: Как повторить
-      description: По шагам, начиная с запуска лаунчера
+      label: Steps to reproduce
+      description: Step-by-step instructions starting from launching HydroLauncher
       placeholder: |
-        1. Открыть «Сборки»
-        2. Выбрать сборку…
-        3. Нажать…
+        1. Open Instances
+        2. Select an instance...
+        3. Click...
     validations:
       required: true
 
   - type: textarea
     id: logs
     attributes:
-      label: Лог
+      label: Logs
       description: |
-        Хвост `logs/latest.log` из папки сборки (или лог из вкладки «Логи»).
-        Можно приложить файлом. Уберите из него личные пути, если они чувствительны.
+        Tail of `logs/latest.log` from the instance folder (or from the Logs tab).
+        Remove any sensitive paths before posting.
       render: shell
     validations:
       required: false
@@ -84,17 +86,17 @@ body:
   - type: textarea
     id: extra
     attributes:
-      label: Дополнительно
-      description: Скриншоты, особенности системы, антивирус, объём памяти
+      label: Additional Context
+      description: Screenshots, system specs, antivirus software, RAM size
     validations:
       required: false
 
   - type: checkboxes
     id: checks
     attributes:
-      label: Проверки
+      label: Checklist
       options:
-        - label: Использую последнюю версию лаунчера
+        - label: I am using the latest launcher release
           required: true
-        - label: Поискал похожие issues и не нашёл решения
+        - label: I searched existing issues and found no duplicate
           required: true

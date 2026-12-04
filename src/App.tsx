@@ -74,7 +74,6 @@ export default function App() {
   useInitJobs();
   useGameNotifications();
 
-  // Отключаем стандартное браузерное контекстное меню на ПКМ
   useEffect(() => {
     const preventContextMenu = (e: MouseEvent) => {
       e.preventDefault();
@@ -83,7 +82,6 @@ export default function App() {
     return () => window.removeEventListener('contextmenu', preventContextMenu);
   }, []);
 
-  // Бэкенд просит подтвердить выход, если игра ещё работает
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -97,7 +95,6 @@ export default function App() {
     };
   }, []);
 
-  // Распознаём перетаскиваемые файлы и просим подтвердить импорт.
   useEffect(() => {
     if (isMockEnabled()) return;
     let disposed = false;

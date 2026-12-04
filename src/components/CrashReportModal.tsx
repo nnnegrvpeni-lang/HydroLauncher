@@ -11,7 +11,6 @@ import { Modal } from './ui/Modal';
 
 const EMPTY_LOGS: GameLog[] = [];
 
-/** Окно с отчётом об аварийном завершении игры. */
 export function CrashReportModal() {
   const crash = useLaunchStore((s) => s.lastCrash);
   const clearCrash = useLaunchStore((s) => s.clearCrash);
@@ -45,7 +44,7 @@ export function CrashReportModal() {
     };
   }, [crash]);
 
-  // Файл лога полнее памяти: в нём есть строки, которые уже вытеснены из UI.
+  // Prefer the full log file on disk because the in-memory ring buffer truncates old lines.
   const reportLogs = useMemo<GameLog[]>(() => {
     if (fileTail.length === 0) return logs;
     return fileTail.map((line, index) => ({

@@ -245,7 +245,6 @@ export function InstancesPage({
                   style={{ animationDelay: `${Math.min(idx * 25, 200)}ms` }}
                   className="deck-surface hl-fade-up group flex flex-col overflow-hidden rounded-[16px] p-2.5 transition-transform duration-200 hover:-translate-y-1"
                 >
-                  {/* Оформление сборки: фон-градиент + предмет */}
                   <button
                     onClick={() => setDetailInstanceId(instance.id)}
                     className="flex flex-col items-stretch text-left"
@@ -309,7 +308,6 @@ export function InstancesPage({
                     </div>
                   )}
 
-                  {/* Нижняя панель действий картриджа */}
                   <div className="mt-auto flex items-center justify-between gap-2 px-2 pt-2 pb-1">
                     <div className="flex items-center gap-1">
                       <IconButton

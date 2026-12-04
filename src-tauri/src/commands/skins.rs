@@ -59,8 +59,6 @@ pub async fn remove_cape(
     skin_service::remove_cape(&paths, &data_dir, &account_id).await
 }
 
-/// Системный диалог выбора PNG. Возвращает путь, а не содержимое файла:
-/// читает и проверяет его бэкенд.
 #[tauri::command]
 pub async fn pick_skin_file() -> Result<Option<String>, AppError> {
     let file = tokio::task::spawn_blocking(|| {

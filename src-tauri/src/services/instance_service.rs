@@ -13,9 +13,6 @@ pub async fn load_instances(paths: &AppPaths, data_dir: &Path) -> AppResult<Vec<
     Ok(store.instances)
 }
 
-/// Оставляет только безопасные ID оформления: строчные буквы, цифры, `_` и `-`.
-/// Пустое или подозрительное значение заменяется резервным — так в
-/// instances.json не попадут пути и произвольные строки.
 fn sanitize_icon_id(value: Option<String>, fallback: &str) -> String {
     value
         .map(|raw| raw.trim().to_ascii_lowercase())
@@ -107,8 +104,7 @@ pub async fn update_instance(
         .ok_or_else(|| AppError::NotFound("Сборка не найдена".into()))?;
 
     instance.name = clean_name;
-    // Память ограничиваем так же, как глобальную настройку: иначе импорт или
-    // ручной ввод могли передать JVM бессмысленный `-Xmx`.
+    // Clamp per-instance memory override to system RAM just like global settings.
     instance.memory_mb_override = req.memory_mb_override.map(|value| {
         let total = crate::services::settings_service::collect_system_info(paths).total_memory_mb;
         value.clamp(
@@ -169,15 +165,13 @@ pub async fn delete_instance(
         }
     }
 
-    // Сначала удаляем папку: если файлы заняты (игра/антивирус), запись в
-    // instances.json останется нетронутой и сборка не «исчезнет» из списка.
+    // Delete files before removing from instances.json so locked files don't leave an orphan folder.
     let inst_dir = paths.instance_dir(data_dir, instance_id);
     if tokio::fs::try_exists(&inst_dir).await? {
         tokio::fs::remove_dir_all(&inst_dir).await?;
     }
 
-    // Перечитываем список под замком: пока удалялись файлы, статистика
-    // другой сборки могла обновиться.
+    // Re-read under lock since file deletion may have taken a while.
     let _guard = lock_file(&file).await;
     let mut store: InstancesStore = read_locked(&file).await?;
     store.instances.retain(|i| i.id != instance_id);
@@ -186,7 +180,6 @@ pub async fn delete_instance(
     Ok(())
 }
 
-/// Создаёт копию сборки вместе со всеми файлами и настройками.
 pub async fn duplicate_instance(
     paths: &AppPaths,
     data_dir: &Path,
@@ -223,8 +216,7 @@ pub async fn duplicate_instance(
     copy.last_played_at = None;
     copy.play_time_seconds = 0;
 
-    // Перечитываем список под замком: копирование файлов могло занять время, и
-    // подбираем уникальное имя уже относительно актуального списка сборок.
+    // Re-read under lock so the copied name is unique against concurrent changes.
     let _guard = lock_file(&file).await;
     let mut store: InstancesStore = read_locked(&file).await?;
     let base_copy_name = format!("{} (копия)", copy.name);
@@ -251,7 +243,6 @@ fn unique_instance_name(existing: &[Instance], base: &str) -> String {
     format!("{base} ({})", Uuid::new_v4())
 }
 
-/// Копирует содержимое сборки для дубликата, пропуская временные логи и бэкапы.
 async fn copy_instance_files(source: &Path, target: &Path) -> AppResult<()> {
     let mut stack = vec![(
         source.to_path_buf(),
@@ -287,7 +278,6 @@ async fn copy_instance_files(source: &Path, target: &Path) -> AppResult<()> {
     Ok(())
 }
 
-/// Рекурсивно копирует папку, пропуская символические ссылки.
 pub(crate) async fn copy_dir_recursive(source: &Path, target: &Path) -> AppResult<()> {
     let mut stack = vec![(source.to_path_buf(), target.to_path_buf())];
     while let Some((from, to)) = stack.pop() {

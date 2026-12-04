@@ -11,12 +11,8 @@ use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
-/// Проверка `--check` должна быть быстрой: зависший horizon-prepare не должен
-/// держать запуск игры бесконечно.
 const PREPARE_CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// Спрашивает у horizon-prepare, готовы ли ресурсы. Таймаут и `kill_on_drop`
-/// не дают зависшему процессу остановить запуск.
 async fn prepared_ready(prepare_bin: &Path, prepared_dir: &Path, prepare_root: &Path) -> bool {
     let command = async {
         let mut check = Command::new(prepare_bin);
@@ -73,16 +69,13 @@ pub struct HorizonUpdateInfo {
     pub installed: bool,
     pub update_available: bool,
     pub tag_name: String,
-    /// Тег локально распакованных бинарников (None, если ничего не установлено).
     pub installed_tag: Option<String>,
     pub current_updated_at: Option<String>,
     pub latest_updated_at: Option<String>,
 }
 
-/// Тег по умолчанию: плавающий nightly-релиз движка.
 const DEFAULT_HORIZON_TAG: &str = "nightly";
 
-/// Возвращает реальный тег релиза: пустое значение означает nightly.
 pub fn effective_tag(tag: Option<&str>) -> String {
     tag.map(str::trim)
         .filter(|t| !t.is_empty())
@@ -162,8 +155,7 @@ fn find_binary_in_dir(dir: &Path, binary_name: &str) -> Option<PathBuf> {
     None
 }
 
-/// Переносит старую однослотовую раскладку (`bin/*`, `horizon-meta.json`,
-/// `prepared/<mc>`) в раскладку по тегам. Выполняется один раз при апгрейде.
+// One-time migration from the legacy single-slot layout to per-tag directories.
 fn migrate_legacy_layout(paths: &AppPaths, data_dir: &Path) {
     let legacy_meta = paths.horizon_dir(data_dir).join("horizon-meta.json");
     if !legacy_meta.exists() {
@@ -181,8 +173,6 @@ fn migrate_legacy_layout(paths: &AppPaths, data_dir: &Path) {
     let target_bin = paths.horizon_bin_tag_dir(data_dir, &legacy_tag);
     if bin_dir.exists() && !target_bin.exists() {
         if let Ok(read_dir) = std::fs::read_dir(&bin_dir) {
-            // Переносим только файлы/папки старой плоской раскладки (не уже
-            // перенесённые теги с собственным horizon-meta.json).
             let children: Vec<PathBuf> = read_dir
                 .flatten()
                 .map(|entry| entry.path())
@@ -215,8 +205,6 @@ fn migrate_legacy_layout(paths: &AppPaths, data_dir: &Path) {
     migrate_legacy_prepared(paths, data_dir, &legacy_tag);
 }
 
-/// Старая раскладка хранила подготовленные ресурсы в `prepared/<mc>/`.
-/// Новая — в `prepared/<mc>/<tag>/`.
 fn migrate_legacy_prepared(paths: &AppPaths, data_dir: &Path, legacy_tag: &str) {
     let prepared_root = paths.horizon_dir(data_dir).join("prepared");
     let Ok(mc_entries) = std::fs::read_dir(&prepared_root) else {
@@ -235,8 +223,7 @@ fn migrate_legacy_prepared(paths: &AppPaths, data_dir: &Path, legacy_tag: &str) 
         let Ok(children) = std::fs::read_dir(&mc_path) else {
             continue;
         };
-        // В старой плоской раскладке лежали конкретные ресурсы (.manifest, assets, libraries и т.п.),
-        // а не соседние каталоги тегов с собственной .manifest внутри.
+        // Skip sibling tag dirs that already have their own `.manifest`.
         let children: Vec<PathBuf> = children
             .flatten()
             .map(|child| child.path())
@@ -298,7 +285,6 @@ pub struct InstalledHorizonBinary {
     pub asset_size: u64,
 }
 
-/// Возвращает теги движка, бинарники которых реально лежат на диске.
 pub async fn list_installed_horizon_binaries(
     paths: &AppPaths,
     data_dir: &Path,
@@ -356,8 +342,6 @@ pub struct HorizonCleanupResult {
     pub freed_bytes: u64,
 }
 
-/// Удаляет бинарники и подготовленные ресурсы Horizon, которые не использует
-/// ни одна сборка. Возвращает освобождённое место.
 pub async fn cleanup_unused_horizon(
     paths: &AppPaths,
     data_dir: &Path,
@@ -405,7 +389,6 @@ pub async fn cleanup_unused_horizon(
         }
     }
 
-    // prepared/<версия>/<тег>
     let prepared_root = paths.horizon_dir(data_dir).join("prepared");
     if let Ok(mut versions) = tokio::fs::read_dir(&prepared_root).await {
         while let Ok(Some(version_entry)) = versions.next_entry().await {
@@ -449,7 +432,6 @@ pub async fn cleanup_unused_horizon(
     })
 }
 
-/// Размер папки без перехода по символическим ссылкам.
 async fn directory_size(path: &Path) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![path.to_path_buf()];
@@ -568,8 +550,6 @@ async fn download_horizon_binaries(
     tag: Option<&str>,
 ) -> AppResult<(PathBuf, PathBuf)> {
     let tag = effective_tag(tag);
-    // Две сборки могут стартовать одновременно: без замка они по очереди
-    // удаляют и распаковывают одну и ту же папку бинарников.
     let _guard =
         crate::storage::json_store::lock_key(&format!("horizon-bin:{}", sanitize_tag(&tag))).await;
 
@@ -670,7 +650,6 @@ async fn download_horizon_binaries(
         return Err(err);
     }
 
-    // Удаляем старые бинарники только после успешной распаковки во временную папку.
     if tokio::fs::try_exists(&bin_dir).await.unwrap_or(false) {
         tokio::fs::remove_dir_all(&bin_dir).await?;
     }
@@ -794,7 +773,6 @@ pub async fn ensure_horizon_prepared(
         .map(Path::to_path_buf)
         .unwrap_or_else(|| paths.horizon_bin_tag_dir(data_dir, &tag));
 
-    // Быстрая проверка: если ресурсы уже подготовлены под эту версию horizon-prepare
     if prepared_dir.exists() && prepared_ready(prepare_bin, &prepared_dir, &prepare_root).await {
         return Ok(prepared_dir);
     }
@@ -803,7 +781,7 @@ pub async fn ensure_horizon_prepared(
 
     let client = crate::services::downloader::build_client()?;
 
-    // horizon-prepare проверяет точный SHA-1 оригинального <version>.json от Mojang
+    // horizon-prepare verifies the exact SHA-1 of Mojang's original <version>.json.
     let version_dir = paths.version_dir(data_dir, &details.id);
     let version_json = version_dir.join(format!("{}.json", details.id));
     download_file(
@@ -814,7 +792,6 @@ pub async fn ensure_horizon_prepared(
     )
     .await?;
 
-    // Для первой подготовки horizon-prepare требуется server.jar версии 26.3
     let server_jar = version_dir.join("server.jar");
     let server_dl = details.downloads.server.as_ref().ok_or_else(|| {
         AppError::NotFound(format!(

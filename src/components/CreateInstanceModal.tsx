@@ -67,8 +67,7 @@ export function CreateInstanceModal({
   const notify = useNotifyStore((s) => s.push);
   const { t, tf, language } = useI18n();
 
-  // Подготовка идёт в фоне и не должна отменять уже созданную сборку:
-  // сообщаем об ошибке, чтобы она не потерялась молча.
+  // Preparation runs in the background so surface errors via toast instead of swallowing them.
   const reportPrepareFailure = (err: unknown) => {
     const text = String(err);
     if (isJobCanceled(text)) return;
@@ -100,7 +99,6 @@ export function CreateInstanceModal({
 
   const [tab, setTab] = useState<CreateTab>('custom');
 
-  // Кастомная сборка
   const [name, setName] = useState('');
   const [versionQuery, setVersionQuery] = useState('');
   const [selectedVersion, setSelectedVersion] = useState<string>('');
@@ -148,13 +146,11 @@ export function CreateInstanceModal({
   const supportedMcLoading =
     engine === 'java' && loader !== 'vanilla' && Boolean(loaderSupportedMcLoading[loader]);
 
-  // Готовые сборки Modrinth
   const [packQuery, setPackQuery] = useState('');
   const [packHits, setPackHits] = useState<ModrinthSearchHit[]>([]);
   const [packsLoading, setPacksLoading] = useState(false);
   const [installingPackId, setInstallingPackId] = useState<string | null>(null);
 
-  // Импорт .mrpack
   const [mrpackPath, setMrpackPath] = useState('');
   const [importName, setImportName] = useState('');
   const [importing, setImporting] = useState(false);

@@ -7,7 +7,6 @@ export interface CrashInfo {
   at: number;
 }
 
-/** Собирает текст отчёта об аварийном завершении для буфера обмена. */
 export function formatCrashReport(
   instance: Instance | undefined,
   crash: CrashInfo,

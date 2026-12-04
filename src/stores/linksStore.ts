@@ -13,7 +13,6 @@ export const useLinksStore = create<LinksState>((set) => ({
     try {
       set({ links: await api.getAppLinks() });
     } catch {
-      // ссылки нужны только для кнопки «Открыть на …», без них интерфейс работает
     }
   },
 }));

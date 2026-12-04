@@ -3,11 +3,6 @@ import { mockInvoke } from './mock';
 import typesSource from '../api/types.ts?raw';
 import mockSource from '../api/mock.ts?raw';
 
-/**
- * Контракт между фронтендом и мок-API: каждая команда, которую вызывает
- * `src/api/types.ts`, обязана иметь обработчик в `src/api/mock.ts`.
- * Иначе в браузерном dev-режиме соответствующее место падает.
- */
 function readCommands(source: string): string[] {
   return [...source.matchAll(/invoke<[^>]*>\('([a-z_]+)'/g)].map((match) => match[1]);
 }

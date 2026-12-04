@@ -39,9 +39,6 @@ pub fn compute_recommended_memory_mb(total_memory_mb: u64) -> u64 {
     quarter.clamp(RECOMMENDED_MIN_MEMORY_MB, RECOMMENDED_MAX_MEMORY_MB)
 }
 
-/// Приводит загруженные настройки в рабочее состояние. Нужен после добавления
-/// новых полей и после восстановления из резервной копии: пустые значения не
-/// должны доходить до команд.
 fn normalize_settings(mut settings: AppSettings, paths: &AppPaths) -> AppSettings {
     let trimmed_dir = settings.data_dir.trim();
     settings.data_dir = if trimmed_dir.is_empty() {

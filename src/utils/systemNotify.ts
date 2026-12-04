@@ -5,7 +5,6 @@ import {
 } from '@tauri-apps/plugin-notification';
 import { isMockEnabled } from '../api/mock';
 
-/** Системное уведомление Windows/macOS/Linux. Ошибки не критичны. */
 export async function notifySystem(title: string, body: string) {
   if (isMockEnabled()) return;
   try {
@@ -17,6 +16,5 @@ export async function notifySystem(title: string, body: string) {
       sendNotification({ title, body });
     }
   } catch {
-    // уведомления могут быть запрещены в системе — это не ломает лаунчер
   }
 }

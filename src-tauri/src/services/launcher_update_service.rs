@@ -1,8 +1,3 @@
-//! Проверка обновлений самого лаунчера через GitHub Releases.
-//!
-//! Лаунчер ничего не скачивает автоматически: при наличии новой версии
-//! интерфейс показывает тихую ссылку на страницу релиза.
-
 use crate::config::endpoints::HYDRO_LATEST_RELEASE_API_URL;
 use crate::error::AppResult;
 use crate::services::downloader::{build_client, get_json_cached};
@@ -65,7 +60,6 @@ fn compare_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
     a.len().cmp(&b.len())
 }
 
-/// Разбирает `v0.1.2`, `0.1.2-beta.1` и подобные по SemVer (включая pre-release).
 fn parse_version(raw: &str) -> Option<ParsedVersion> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
     let without_build = trimmed.split('+').next()?;

@@ -252,8 +252,6 @@ a:focus:not(:focus-visible) {
       var(--deck-shadow);
   }
 
-  /* Уведомления висят над интерфейсом, поэтому фон плотнее обычного стекла:
-     иначе панели под ними просвечивают и текст сливается с чужими кнопками. */
   .hl-toast {
     background: color-mix(in srgb, var(--surface) 88%, transparent);
     backdrop-filter: blur(24px) saturate(140%);
@@ -359,7 +357,6 @@ a:focus:not(:focus-visible) {
   transform: scale(1.1);
 }
 
-/* Живая воксельная сцена: канвас печётся один раз, движение — на композиторе */
 .hl-voxel-stage {
   position: absolute;
   inset: 0;
@@ -539,7 +536,6 @@ a:focus:not(:focus-visible) {
   }
 }
 
-/* Фон мира: ступенчатые холмы, квадратное солнце/луна и звёзды */
 .hl-world {
   position: fixed;
   inset: 0;

@@ -44,8 +44,7 @@ impl AppPaths {
         data_dir.join("instances.json")
     }
 
-    /// Очередь и история задач установки.
-    /// Токены Microsoft и ключ устройства лежат отдельно от accounts.json.
+    /// Kept separate from accounts.json to isolate Microsoft tokens and the device key.
     pub fn microsoft_auth_file(&self, data_dir: &Path) -> PathBuf {
         data_dir.join("microsoft-auth.json")
     }
@@ -118,8 +117,6 @@ impl AppPaths {
         self.horizon_dir(data_dir).join("bin")
     }
 
-    /// Бинарники конкретного релиза Horizon: `runtimes/horizon/bin/<tag>`.
-    /// Так разные сборки могут держать разные версии движка одновременно.
     pub fn horizon_bin_tag_dir(&self, data_dir: &Path, tag: &str) -> PathBuf {
         self.horizon_bin_dir(data_dir).join(sanitize_tag(tag))
     }
@@ -153,7 +150,6 @@ impl AppPaths {
     }
 }
 
-/// Приводит тег релиза Horizon к безопасному имени папки/файла.
 pub fn sanitize_tag(tag: &str) -> String {
     let cleaned: String = tag
         .trim()
@@ -173,8 +169,7 @@ pub fn sanitize_tag(tag: &str) -> String {
     }
 }
 
-/// Проверяет, что строка является безопасным одиночным сегментом пути
-/// без разделителей, обхода вверх (`.` / `..`), префикса диска (`C:`) и NTFS ADS (`:`).
+/// Rejects path separators, `.`/`..`, drive prefixes, and NTFS ADS (`:`).
 pub fn validate_single_segment(value: &str, err_msg: &str) -> crate::error::AppResult<String> {
     let trimmed = value.trim();
     if trimmed.is_empty()

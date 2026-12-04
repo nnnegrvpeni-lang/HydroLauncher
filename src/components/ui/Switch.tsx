@@ -7,7 +7,6 @@ interface SwitchProps {
   disabled?: boolean;
 }
 
-/** Тактильный аппаратный тумблер. */
 export function Switch({ checked, onChange, label, disabled }: SwitchProps) {
   return (
     <button

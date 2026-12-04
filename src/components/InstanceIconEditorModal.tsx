@@ -21,7 +21,6 @@ import { Modal } from './ui/Modal';
 interface InstanceIconEditorModalProps {
   open: boolean;
   config: Partial<InstanceIconConfig> | null;
-  /** Ключ для оформления по умолчанию, если config пустой. */
   seed?: string;
   onClose: () => void;
   onApply: (config: InstanceIconConfig) => void;

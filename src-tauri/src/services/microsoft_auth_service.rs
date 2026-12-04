@@ -1,10 +1,3 @@
-//! Вход через Microsoft: OAuth-код, Xbox Live (SISU/XSTS) и Minecraft Services.
-//!
-//! Поток состоит из двух шагов: `begin_login` возвращает URL страницы входа,
-//! `finish_login` обменивает код на токены и получает профиль Minecraft.
-//! Refresh-токены и ключ устройства хранятся только локально в
-//! `microsoft-auth.json`; наружу они не передаются.
-
 use crate::config::endpoints::{
     MICROSOFT_AUTH_REPLY_URL, MICROSOFT_CLIENT_ID, MICROSOFT_OAUTH_TOKEN_URL, MICROSOFT_SCOPE,
     MINECRAFT_ENTITLEMENTS_URL, MINECRAFT_LAUNCHER_LOGIN_URL, MINECRAFT_PROFILE_URL,
@@ -32,8 +25,6 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration as StdDuration;
 
-/// За пять минут до истечения токен обновляется, чтобы запуск игры не попал
-/// в окно, когда Minecraft уже не примет старый токен.
 const REFRESH_MARGIN_MINUTES: i64 = 5;
 const SESSION_EXPIRED: &str = "Сессия Microsoft истекла. Войдите в аккаунт снова.";
 
@@ -330,7 +321,7 @@ async fn send_signed_request<T: DeserializeOwned>(
     step: &str,
 ) -> AppResult<SignedResponse<T>> {
     let body = serde_json::to_vec(&raw_body)?;
-    // Xbox Live ждёт время в формате FILETIME (100-нс интервалы с 1601 года).
+    // Xbox Live expects Windows FILETIME (100-ns intervals since 1601-01-01).
     let filetime_secs = (current_date.timestamp() as i128 + 11_644_473_600).max(0) as u128;
     let time = filetime_secs * 10_000_000;
 
@@ -813,7 +804,6 @@ async fn save_auth_store(file: &Path, store: &AuthStore) -> AppResult<()> {
     Ok(())
 }
 
-/// Завершает вход и сохраняет токены под указанным локальным ID аккаунта.
 pub async fn finish_login(
     paths: &AppPaths,
     data_dir: &Path,
@@ -872,8 +862,7 @@ async fn refresh_account(store: &mut AuthStore, account_id: &str) -> (bool, AppR
         Err(err) => return (false, Err(err)),
     };
 
-    // Сразу фиксируем ротированный refresh_token: если следующий шаг Xbox/MC
-    // оборвётся по сети, не потеряем новую пару токенов.
+    // Persist the rotated refresh_token immediately in case Xbox/MC calls fail next.
     let mut rotated = existing;
     rotated.refresh_token = oauth.value.refresh_token.clone();
     store.accounts.insert(account_id.to_string(), rotated);
@@ -907,7 +896,6 @@ async fn refresh_account(store: &mut AuthStore, account_id: &str) -> (bool, AppR
     (true, Ok(()))
 }
 
-/// Возвращает действующий токен Minecraft, обновляя его при необходимости.
 pub async fn launch_credentials(
     paths: &AppPaths,
     data_dir: &Path,
@@ -916,7 +904,6 @@ pub async fn launch_credentials(
     launch_credentials_inner(paths, data_dir, account_id, false).await
 }
 
-/// Принудительно обновляет токен Microsoft/Minecraft (например, после ответа 401 от Mojang).
 pub async fn refresh_launch_credentials(
     paths: &AppPaths,
     data_dir: &Path,
@@ -966,8 +953,7 @@ async fn launch_credentials_inner(
                             if rotated_dirty {
                                 let _ = save_auth_store(&file, &store).await;
                             }
-                            // Сеть недоступна — пробуем запустить со старым токеном: иногда
-                            // он ещё принимается, а разлогинивать из-за обрыва нельзя.
+                            // Network offline: fall back to the existing token instead of signing out.
                             if !message.contains("Нет связи с Microsoft")
                                 && !message.contains("Ошибка запроса к Microsoft")
                             {
@@ -1012,8 +998,6 @@ pub async fn remove_credentials(
     write_locked(&file, &store).await
 }
 
-/// Переносит токены на другой локальный ID: при повторном входе в тот же
-/// Microsoft-аккаунт создаётся временная запись, которую нужно слить со старой.
 pub async fn move_credentials(
     paths: &AppPaths,
     data_dir: &Path,

@@ -54,7 +54,6 @@ use tauri::{Emitter, Listener, Manager};
 
 pub const QUIT_REQUESTED_EVENT: &str = "app://quit-requested";
 
-/// Показывает главное окно из трея и переводит фокус на него.
 fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = tauri::Manager::get_webview_window(app, "main") {
         let _ = window.show();
@@ -63,7 +62,6 @@ fn show_main_window(app: &tauri::AppHandle) {
     }
 }
 
-/// Просит интерфейс подтвердить выход, потому что игра ещё запущена.
 fn request_quit(app: &tauri::AppHandle) {
     show_main_window(app);
     let _ = app.emit(QUIT_REQUESTED_EVENT, ());
@@ -103,8 +101,7 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
             }
         });
 
-    // Иконка из ресурсов гарантирует, что значок трея виден даже если
-    // системная иконка окна недоступна.
+    // Bundled icon ensures the tray icon stays visible even without a system window icon.
     builder = builder.icon(tauri::include_image!("icons/32x32.png"));
 
     builder.build(app)?;
@@ -118,7 +115,7 @@ pub fn run() {
         .manage(services::launch_service::LaunchRegistry::new())
         .manage(services::jobs::JobsRegistry::new())
         .setup(|app| {
-            // Настройки нужны обработчику закрытия окна до первого открытия вкладки.
+            // Load settings early so window close hooks can read them before any tab opens.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 if let Ok(paths) = crate::storage::paths::AppPaths::discover() {
@@ -142,7 +139,6 @@ pub fn run() {
             });
             setup_tray(app)?;
 
-            // Прогресс подготовки и запуска показываем в подсказке трея.
             let progress_handle = app.handle().clone();
             app.listen("launch://progress", move |event| {
                 let Ok(progress) = serde_json::from_str::<
@@ -179,8 +175,7 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Правила закрытия относятся только к главному окну: окно входа
-            // Microsoft должно закрываться обычным образом.
+            // Let secondary windows (e.g. Microsoft login) close normally.
             if window.label() != "main" {
                 return;
             }
@@ -193,14 +188,12 @@ pub fn run() {
                     .state::<services::launch_service::LaunchRegistry>()
                     .has_running()
                 {
-                    // Игра запущена: не закрываемся молча, а спрашиваем.
                     api.prevent_close();
                     request_quit(app);
                 }
             }
         })
         .invoke_handler(tauri::generate_handler![
-            // Аккаунты
             get_accounts,
             create_account,
             set_active_account,
@@ -208,14 +201,12 @@ pub fn run() {
             delete_account,
             get_active_account,
             microsoft_login,
-            // Скины и плащи
             get_skin,
             upload_skin,
             reset_skin,
             equip_cape,
             remove_cape,
             pick_skin_file,
-            // Сборки
             get_instances,
             create_instance,
             update_instance,
@@ -240,7 +231,6 @@ pub fn run() {
             get_instance_screenshots,
             delete_instance_screenshot,
             open_screenshot_file,
-            // Настройки
             get_settings,
             save_settings_cmd,
             get_system_info,
@@ -251,23 +241,19 @@ pub fn run() {
             get_app_links,
             open_external_url,
             quit_app,
-            // Java
             get_java_runtimes,
             download_java_runtime,
             ensure_java_runtime,
-            // Очередь задач установки
             list_jobs,
             pause_job,
             resume_job,
             cancel_job,
             dismiss_job,
-            // Хранилище и перетаскивание
             get_storage_report,
             cleanup_storage,
             inspect_drop_paths,
             import_drop_instance,
             import_drop_content,
-            // Версии и запуск
             get_version_catalog,
             get_install_status,
             prepare_instance,
@@ -282,7 +268,6 @@ pub fn run() {
             update_horizon_binaries,
             cleanup_horizon_cache,
             ping_server,
-            // Моды (Modrinth & Horizon)
             search_modrinth_mods,
             get_modrinth_project,
             get_modrinth_versions,

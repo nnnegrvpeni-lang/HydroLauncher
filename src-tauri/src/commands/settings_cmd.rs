@@ -27,8 +27,7 @@ pub async fn save_settings_cmd(
 ) -> Result<AppSettings, AppError> {
     let paths = AppPaths::discover()?;
 
-    // Папку данных нельзя менять на ходу: запущенная игра или идущие загрузки
-    // продолжают писать в старую.
+    // Reject data directory moves while games or downloads are still writing to the old path.
     if registry.has_active().await || jobs.has_active().await {
         let current_dir = {
             let current = state.settings.lock().await;
@@ -134,7 +133,6 @@ pub async fn check_launcher_update(
     crate::services::launcher_update_service::check_launcher_update().await
 }
 
-/// Ссылки на веб-страницы, которые открываются из интерфейса.
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppLinks {
@@ -157,7 +155,6 @@ pub fn get_app_links() -> AppLinks {
     }
 }
 
-/// Выход из лаунчера: по желанию сначала останавливает запущенные игры.
 #[tauri::command]
 pub async fn quit_app(
     app: tauri::AppHandle,
@@ -165,8 +162,7 @@ pub async fn quit_app(
     stop_games: bool,
 ) -> Result<(), AppError> {
     if stop_games {
-        // Ждём, пока игра действительно завершится, а watcher успеет дописать
-        // статистику и лог. Фиксированная пауза этого не гарантировала.
+        // Wait for process exit so the watcher finishes flushing stats and logs.
         registry
             .stop_all_and_wait(std::time::Duration::from_secs(5))
             .await;
@@ -175,7 +171,6 @@ pub async fn quit_app(
     Ok(())
 }
 
-/// Открывает внешнюю ссылку в системном браузере. Разрешены только безопасные https-URL.
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), AppError> {
     let target = validate_https_url(&url)?;

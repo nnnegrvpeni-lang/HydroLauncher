@@ -25,7 +25,7 @@ pub fn validate_username(username: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
-/// Стандартный Offline UUID v3 Minecraft: MD5("OfflinePlayer:<username>")
+/// Standard Minecraft offline UUID v3: MD5("OfflinePlayer:<username>").
 pub fn compute_offline_uuid(username: &str) -> String {
     let mut hasher = Md5::new();
     hasher.update(format!("OfflinePlayer:{}", username).as_bytes());
@@ -177,16 +177,13 @@ pub async fn mark_account_used(
     Ok(())
 }
 
-/// Приводит UUID из ответа Mojang к виду с дефисами, как у остальных аккаунтов.
 pub fn normalize_uuid(value: &str) -> String {
     Uuid::parse_str(value.trim())
         .map(|uuid| uuid.hyphenated().to_string())
         .unwrap_or_else(|_| value.trim().to_string())
 }
 
-/// Создаёт Microsoft-аккаунт или обновляет существующий с тем же UUID.
-/// Возвращает store и реальный локальный ID: при повторном входе он может
-/// отличаться от временного, под которым сохранились токены.
+/// Inserts or updates a Microsoft account by UUID and returns the stored local ID.
 pub async fn upsert_microsoft_account(
     paths: &AppPaths,
     data_dir: &Path,

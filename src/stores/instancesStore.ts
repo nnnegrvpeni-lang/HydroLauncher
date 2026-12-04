@@ -57,7 +57,6 @@ export const useInstancesStore = create<InstancesState>((set, get) => ({
     running.set(created.id, 'preparing');
     set({ instances: [...get().instances, created], running });
 
-    // Сразу после создания скачиваем клиент, библиотеки, ассеты и Java в фоне
     void api.prepareInstance(created.id).catch((err) => {
       const next = new Map(get().running);
       next.delete(created.id);
@@ -80,9 +79,7 @@ export const useInstancesStore = create<InstancesState>((set, get) => ({
   update: async (id, patch) => {
     const current = get().instances.find((i) => i.id === id);
     if (!current) return;
-    // `null` — это осознанное «сбросить к значению по умолчанию», поэтому
-    // сравниваем с undefined, иначе снять свой лимит памяти или путь к Java
-    // через настройки было нельзя.
+    // Preserve `null` as an explicit reset to default.
     const updated = await api.updateInstance({
       id,
       name: patch.name !== undefined ? patch.name : current.name,
@@ -118,8 +115,7 @@ export const useInstancesStore = create<InstancesState>((set, get) => ({
     try {
       await api.launchInstance(id, quickPlay);
     } catch (err) {
-      // Новый Map, а не мутация уже опубликованного: иначе подписчики
-      // получают ту же ссылку и состояние «подготовка» не сбрасывается.
+      // New Map reference so subscribers observe the state reset.
       const next = new Map(get().running);
       next.set(id, 'idle');
       set({ running: next, error: String(err) });

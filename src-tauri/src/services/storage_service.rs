@@ -4,7 +4,6 @@ use crate::storage::paths::AppPaths;
 use serde::Serialize;
 use std::path::Path;
 
-/// Размер одной категории хранилища. Названия переводит интерфейс.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageCategory {
@@ -29,11 +28,9 @@ pub struct InstanceStorage {
 pub struct StorageReport {
     pub total_bytes: u64,
     pub categories: Vec<StorageCategory>,
-    /// Сборки по убыванию размера: сверху те, что занимают больше всего.
     pub instances: Vec<InstanceStorage>,
 }
 
-/// Что можно безопасно удалить. Всё остальное лаунчер не трогает.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CleanupKind {
     Cache,
@@ -164,7 +161,6 @@ fn clear_dir(path: &Path) -> AppResult<u64> {
     Ok(freed)
 }
 
-/// Удаляет только кэш или логи. Миры, моды и настройки не затрагиваются.
 pub async fn cleanup(paths: &AppPaths, data_dir: &Path, kind: CleanupKind) -> AppResult<u64> {
     let paths = paths.clone();
     let data_dir = data_dir.to_path_buf();

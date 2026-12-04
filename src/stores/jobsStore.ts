@@ -112,13 +112,12 @@ export const useJobsStore = create<JobsState>((set, get) => ({
     try {
       await api.dismissJob(jobId);
     } catch {
-      // Задача останется на диске, но из интерфейса уже убрана.
     }
   },
 
   retry: async (job) => {
     if (!job.retry) return;
-    // Прячем старую запись на время повтора, но с диска удаляем только после успеха retryJob.
+    // Hide the old entry optimistically; only delete on disk once retryJob succeeds.
     set((state) => ({ jobs: state.jobs.filter((item) => item.id !== job.id) }));
     try {
       await api.retryJob(job);

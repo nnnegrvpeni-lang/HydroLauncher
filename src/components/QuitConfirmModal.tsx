@@ -10,7 +10,6 @@ interface QuitConfirmModalProps {
   onClose: () => void;
 }
 
-/** Подтверждение выхода, когда игра ещё запущена. */
 export function QuitConfirmModal({ open, onClose }: QuitConfirmModalProps) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);

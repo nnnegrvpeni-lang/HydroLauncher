@@ -2,12 +2,9 @@ use crate::models::settings::AppSettings;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Mutex;
 
-/// Глобальное состояние приложения, управляемое Tauri.
 pub struct AppState {
-    /// Кэш настроек: None означает «ещё не загружены с диска».
     pub settings: Mutex<Option<AppSettings>>,
-    /// Флаги окна продублированы атомиками: обработчик закрытия окна
-    /// синхронный и не может ждать асинхронный мьютекс.
+    // Mirrored atomically so sync window-close hooks don't block on the async mutex.
     close_to_tray: AtomicBool,
     close_on_launch: AtomicBool,
 }
@@ -21,7 +18,6 @@ impl AppState {
         }
     }
 
-    /// Обновляет флаги окна после загрузки или сохранения настроек.
     pub fn apply_window_prefs(&self, settings: &AppSettings) {
         self.close_to_tray
             .store(settings.close_to_tray, Ordering::Relaxed);

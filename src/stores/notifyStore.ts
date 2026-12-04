@@ -17,7 +17,6 @@ interface NotifyState {
 
 let nextId = 1;
 
-/** Короткие уведомления о результате действий (копирование, бэкап, экспорт). */
 export const useNotifyStore = create<NotifyState>((set, get) => ({
   notices: [],
 

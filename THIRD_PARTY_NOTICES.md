@@ -1,20 +1,18 @@
-# Сторонние материалы
+# Third-Party Notices
 
-HydroLauncher распространяется под GNU General Public License v3.0 only
-(см. `LICENSE`). Ниже перечислены материалы, взятые из других проектов.
+HydroLauncher is licensed under the GNU General Public License v3.0 only
+(see `LICENSE`). Below are third-party assets included in this repository.
 
-## Иллюстрации оформления сборок — Modrinth
+## Instance Artwork — Modrinth
 
-- **Файлы:** `public/instance-icons/*.png` — 48 иллюстраций предметов.
-- **Источник:** проект Modrinth, каталог `packages/assets/illustrations/instance-icons`
-  (github.com/modrinth/code).
-- **Правообладатель:** © Rinth, Inc. и участники Modrinth.
-- **Лицензия:** GNU General Public License v3.0 only.
-  Текст лицензии приложен в `public/instance-icons/LICENSE`.
-- **Изменения:** PNG-файлы не изменялись. Из набора исключён `wrench-rinth.png`
-  (зелёный гаечный ключ — элемент брендинга Modrinth). Логотипы и другие элементы
-  брендинга Modrinth в оформлении HydroLauncher не используются; название
-  упоминается только как источник материалов и каталога модов.
+- **Files:** `public/instance-icons/*.png` (48 item illustrations).
+- **Source:** Modrinth, `packages/assets/illustrations/instance-icons`
+  (`github.com/modrinth/code`).
+- **Copyright:** © Rinth, Inc. and Modrinth contributors.
+- **License:** GNU General Public License v3.0 only (full text in
+  `public/instance-icons/LICENSE`).
+- **Modifications:** PNG files are unmodified. `wrench-rinth.png` (green Modrinth
+  branding wrench) was excluded. Modrinth logos and branding are not used; the
+  name is mentioned solely to credit the artwork source and mod catalog.
 
-Фоны оформления (градиенты) заданы в коде HydroLauncher
-(`src/utils/instanceIcons.ts`) и не являются материалами Modrinth.
+Gradient backgrounds (`src/utils/instanceIcons.ts`) are original to HydroLauncher.

@@ -11,7 +11,6 @@ const PREFIXES: Array<[string, string]> = [
   ['Несовместимость или отсутствие Java: ', 'Java is missing or incompatible: '],
 ];
 
-/** Переводит типовые ошибки бэкенда; неизвестные оставляет на русском. */
 export function localizeError(message: string, language: Language): string {
   if (language === 'ru') return message;
 
@@ -26,7 +25,6 @@ export function localizeError(message: string, language: Language): string {
   return message;
 }
 
-/** Отмена задачи — штатное завершение, а не ошибка для пользователя. */
 export function isJobCanceled(message: string): boolean {
   return (
     message.includes('Задача отменена') ||

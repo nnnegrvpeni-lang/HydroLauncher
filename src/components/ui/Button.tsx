@@ -46,7 +46,6 @@ export function Button({
   );
 }
 
-/** Компактная квадратная кнопка действия. */
 export function IconButton({
   variant = 'ghost',
   className,

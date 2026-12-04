@@ -19,7 +19,6 @@ function hashName(name: string): number {
   return Math.abs(h);
 }
 
-/** Пиксельная 8×8 голова игрока в стиле Minecraft, детерминированная по нику. */
 export function AccountAvatar({
   username,
   active = false,
@@ -50,13 +49,10 @@ export function AccountAvatar({
       )}
       aria-hidden
     >
-      {/* Лицо */}
       <rect width="8" height="8" fill={skin.base} />
-      {/* Лёгкое затенение краёв */}
       <rect x="0" y="2" width="1" height="6" fill={skin.shade} fillOpacity="0.45" />
       <rect x="7" y="2" width="1" height="6" fill={skin.shade} fillOpacity="0.45" />
 
-      {/* Волосы / чёлка */}
       <rect x="0" y="0" width="8" height="2" fill={hair} />
       {fringe === 0 && (
         <>
@@ -78,13 +74,11 @@ export function AccountAvatar({
         </>
       )}
 
-      {/* Глаза */}
       <rect x="1" y="4" width="1" height="1" fill="#f5f5f5" />
       <rect x="2" y="4" width="1" height="1" fill={eyes} />
       <rect x="5" y="4" width="1" height="1" fill={eyes} />
       <rect x="6" y="4" width="1" height="1" fill="#f5f5f5" />
 
-      {/* Нос и рот */}
       <rect x="3" y="5" width="2" height="1" fill={skin.shade} />
       <rect x="3" y="6" width="2" height="1" fill={skin.shade} fillOpacity="0.8" />
     </svg>

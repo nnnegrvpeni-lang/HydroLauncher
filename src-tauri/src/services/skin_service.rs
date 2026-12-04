@@ -1,8 +1,4 @@
-//! Скины и плащи Microsoft-аккаунта через Minecraft Services.
-//!
-//! Профиль запрашивается у Mojang при каждом открытии редактора: данные
-//! меняются и снаружи, поэтому кэш только мешал бы. Сама текстура скачивается
-//! и отдаётся фронтенду как data-URL, чтобы canvas-превью не зависело от CORS.
+//! Skin and cape management via Minecraft Services (always fetched live, data-URLs avoid CORS).
 
 use crate::config::endpoints::{
     MINECRAFT_CAPES_ACTIVE_URL, MINECRAFT_PROFILE_URL, MINECRAFT_SERVICES_USER_AGENT,
@@ -60,7 +56,6 @@ pub struct SkinProfile {
     pub name: String,
     pub variant: String,
     pub texture_url: Option<String>,
-    /// Текстура в виде data-URL для превью; None, если файл не скачался.
     pub texture_data_url: Option<String>,
     pub capes: Vec<CapeInfo>,
 }
@@ -262,7 +257,6 @@ async fn profile_for(
     })
 }
 
-/// Проверяет PNG до отправки, чтобы не гонять заведомо битый файл в Mojang.
 pub fn validate_skin_png(bytes: &[u8]) -> AppResult<()> {
     const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
     if bytes.len() > MAX_SKIN_BYTES {

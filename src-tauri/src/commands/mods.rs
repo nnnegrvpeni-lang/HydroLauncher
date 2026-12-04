@@ -301,15 +301,13 @@ pub async fn pick_mrpack_file() -> Result<Option<String>, AppError> {
     Ok(file.map(|p| p.to_string_lossy().into_owned()))
 }
 
-/// Экспортирует сборку в `.mrpack` и возвращает путь к созданному файлу.
 #[tauri::command]
 pub async fn export_instance_mrpack(
     state: State<'_, AppState>,
     registry: State<'_, crate::services::launch_service::LaunchRegistry>,
     instance_id: String,
 ) -> Result<Option<modrinth_service::ExportedMrpack>, AppError> {
-    // Быстрая проверка до диалога: не заставляем выбирать файл, если сборка
-    // занята. Точную защиту даёт резерв слота ниже.
+    // Fail fast before opening the dialog; the slot lock below prevents races.
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     shared::ensure_instance_idle(&registry, &instance.id).await?;

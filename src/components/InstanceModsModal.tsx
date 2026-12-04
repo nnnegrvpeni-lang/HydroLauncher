@@ -82,7 +82,6 @@ function formatBackupDate(ms: number, language: 'ru' | 'en'): string {
   });
 }
 
-/** Запасной парсер чистого имени, если мод локальный и н�� найден на Modrinth. */
 function fallbackModTitle(fileName: string): string {
   const base = fileName.replace(/\.jar(\.disabled)?$/i, '');
   const clean = base.replace(/[-_](fabric|forge|neoforge|quilt|mc)?[-_]?\d+.*$/i, '');
@@ -775,7 +774,6 @@ export function InstanceModsModal({
               </Button>
             )}
 
-            {/* Второстепенные действия — иконками: строка не должна разрастаться. */}
             <div className="ml-1 flex items-center gap-1 border-l border-line pl-1.5">
               {tab === 'mods' && instance.engine === 'java' && mods.length > 0 && (
                 <IconButton

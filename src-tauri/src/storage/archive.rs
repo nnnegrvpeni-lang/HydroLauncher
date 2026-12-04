@@ -1,7 +1,6 @@
 use crate::error::{AppError, AppResult};
 use std::io::{Read, Write};
 
-/// Проверяет, является ли запись ZIP-архива символической ссылкой Unix.
 pub fn is_zip_symlink<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> bool {
     entry
         .unix_mode()
@@ -9,8 +8,7 @@ pub fn is_zip_symlink<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> bool {
         .unwrap_or(false)
 }
 
-/// Потоково копирует из `reader` в `writer`, контролируя реальное число
-/// распакованных байт независимо от заголовка `entry.size()` в ZIP.
+/// Copies up to `remaining` decompressed bytes regardless of the declared ZIP header size.
 pub fn copy_bounded<R: Read, W: Write>(
     reader: &mut R,
     writer: &mut W,
@@ -36,7 +34,6 @@ pub fn copy_bounded<R: Read, W: Write>(
     Ok(written)
 }
 
-/// Читает из `reader` в память с жёстким лимитом на фактический объём байт.
 pub fn read_bounded<R: Read>(
     reader: &mut R,
     max_bytes: u64,

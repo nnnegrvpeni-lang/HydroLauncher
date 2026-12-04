@@ -4,13 +4,11 @@ import type { PageId } from '../components/TitleBar';
 const PAGES: readonly PageId[] = ['home', 'instances', 'mods', 'skins', 'settings'];
 const DEFAULT_PAGE: PageId = 'home';
 
-/** Читает страницу из хэша: `#instances` или `#/instances`. */
 function parseHash(): PageId {
   const raw = window.location.hash.replace(/^#\/?/, '');
   return (PAGES as readonly string[]).includes(raw) ? (raw as PageId) : DEFAULT_PAGE;
 }
 
-/** Навигация по страницам через hash — переживает перезагрузку окна. */
 export function useHashRoute(): [PageId, (page: PageId) => void] {
   const [page, setPage] = useState<PageId>(parseHash);
 

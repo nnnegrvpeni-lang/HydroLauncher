@@ -76,7 +76,6 @@ fn packet(id: i32, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Разбирает `host`, `host:port`, `[::1]` и `[::1]:port`.
 fn parse_address(address: &str) -> AppResult<(String, u16)> {
     let trimmed = address.trim();
     if trimmed.is_empty() {
@@ -102,7 +101,7 @@ fn parse_address(address: &str) -> AppResult<(String, u16)> {
         return Ok((host.to_string(), port));
     }
 
-    // Необрамлённый IPv6 (больше одного двоеточия) считаем хостом с портом по умолчанию.
+    // Treat unbracketed IPv6 addresses as host-only with the default port.
     let colon_count = trimmed.bytes().filter(|&b| b == b':').count();
     if colon_count > 1 {
         return Ok((trimmed.to_string(), 25565));
@@ -176,7 +175,6 @@ fn description_text(value: &Value) -> Option<String> {
     }
 }
 
-/// Убирает цветовые коды Minecraft и лишние пробелы.
 fn clean_motd(text: &str) -> Option<String> {
     let mut cleaned = String::with_capacity(text.len());
     let mut chars = text.chars();

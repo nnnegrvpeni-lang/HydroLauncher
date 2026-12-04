@@ -39,12 +39,10 @@ struct InstanceArchiveManifest {
     #[serde(default = "default_auto_update_horizon")]
     auto_update_horizon: bool,
     memory_mb_override: Option<u64>,
-    /// Игнорируется при импорте: путь привязан к чужой машине.
     #[allow(dead_code)]
     java_path_override: Option<String>,
     #[serde(default)]
     jvm_args: Vec<String>,
-    /// В архивах старых версий поля нет — тогда аргументов игры просто не было.
     #[serde(default)]
     game_args: Vec<String>,
     #[serde(default = "default_icon")]
@@ -60,7 +58,6 @@ struct ArchiveFile {
     size: u64,
 }
 
-/// Что складываем в полный архив: миры, моды и конфиги, без логов и скриншотов.
 fn collect_archive_files(game_dir: &Path) -> Vec<ArchiveFile> {
     let mut files = Vec::new();
 
@@ -123,7 +120,6 @@ fn collect_archive_files(game_dir: &Path) -> Vec<ArchiveFile> {
     files
 }
 
-/// Уже сжатые файлы не тратим время на повторное deflate.
 fn already_compressed(path: &Path) -> bool {
     let extension = path
         .extension()
@@ -194,8 +190,7 @@ fn write_archive(
     Ok(())
 }
 
-/// `app` необязателен: CLI импортирует и экспортирует архивы без окна и
-/// событий прогресса, а десктопный интерфейс передаёт `AppHandle`.
+/// `app` is `None` in headless CLI runs where no UI progress events are emitted.
 pub async fn export_instance(
     app: Option<&AppHandle>,
     paths: &AppPaths,
@@ -287,8 +282,6 @@ fn extract_game_files(
     game_dir: &Path,
     on_progress: impl Fn(usize, usize),
 ) -> AppResult<()> {
-    // Архив приходит извне: ограничиваем распаковку, чтобы повреждённый или
-    // специально собранный файл не заполнил диск.
     const MAX_EXTRACT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
     const MAX_EXTRACT_ENTRIES: usize = 200_000;
 
@@ -456,8 +449,7 @@ pub async fn import_instance(
             id: created.id.clone(),
             name: created.name.clone(),
             memory_mb_override: manifest.memory_mb_override,
-            // Java с чужой машины не применяем: путь почти наверняка чужой,
-            // а подставлять его в запуск процесса небезопасно.
+            // Never import machine-specific Java paths from external archives.
             java_path_override: None,
             jvm_args: manifest.jvm_args,
             game_args: manifest.game_args,
@@ -471,7 +463,6 @@ pub async fn import_instance(
     {
         Ok(instance) => instance,
         Err(err) => {
-            // Не оставляем полуимпортированную сборку с настройками по умолчанию.
             let _ = instance_service::delete_instance(paths, data_dir, &created.id).await;
             return Err(err);
         }
@@ -527,8 +518,6 @@ pub async fn import_instance(
     Ok(updated)
 }
 
-/// Импорт папки, полученной распаковкой архива HydroLauncher: манифест лежит
-/// рядом с `game/`, поэтому файлы просто копируются в новую сборку.
 pub async fn import_instance_folder(
     paths: &AppPaths,
     data_dir: &Path,
@@ -587,8 +576,6 @@ pub async fn import_instance_folder(
             id: created.id.clone(),
             name: created.name.clone(),
             memory_mb_override: manifest.memory_mb_override,
-            // Чужой путь к Java не переносим: он почти наверняка не существует
-            // на этой машине.
             java_path_override: None,
             jvm_args: manifest.jvm_args,
             game_args: manifest.game_args,

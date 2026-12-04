@@ -4,7 +4,6 @@ export const THEME_CHANNEL = 'hydro://theme-changed';
 
 export type ThemeMode = 'system' | 'dark' | 'night' | 'light';
 
-/** Канал обновлений контента: стабильный скрывает бета- и альфа-сборки. */
 export type ReleaseChannel = 'stable' | 'beta' | 'alpha';
 
 export interface AppSettings {
@@ -39,7 +38,6 @@ export interface DropImportResult { kind: DropKind; instanceId: string; name: st
 export interface SystemInfo {
   totalMemoryMb: number;
   availableMemoryMb: number;
-  /** Рекомендуемый лимит памяти, рассчитанный по объёму ОЗУ. */
   recommendedMemoryMb: number;
   cpuCores: number;
   osName: string;
@@ -62,9 +60,7 @@ export interface Instance {
   javaPathOverride: string | null;
   jvmArgs: string[];
   gameArgs: string[];
-  /** ID иллюстрации из `public/instance-icons`; пустая строка — выбрать по id. */
   icon: string;
-  /** ID градиентного фона; пустая строка — выбрать по id. */
   background: string;
   createdAt: string;
   lastPlayedAt: string | null;
@@ -189,7 +185,6 @@ export type JobStatus =
 export type JobKind = 'prepare' | 'modInstall' | 'modpack' | 'import';
 
 export interface JobRetry {
-  /** Команда бэкенда для повтора с теми же аргументами. */
   command: string;
   args: Record<string, unknown>;
 }
@@ -247,7 +242,6 @@ export interface InstalledModFile {
   iconUrl: string | null;
   versionId: string | null;
   versionNumber: string | null;
-  /** SHA-1 на момент установки. */
   sha1: string | null;
 }
 
@@ -402,11 +396,11 @@ export interface ModUpdateInfo {
   currentVersionNumber: string;
   latestVersionId: string;
   latestVersionNumber: string;
-  /** `release`, `beta` или `alpha`. */
+  /** `release`, `beta`, or `alpha`. */
   latestChannel: string;
   latestFileSize: number;
   latestPublished: string | null;
-  /** Локальный файл заменён вручную и будет перезаписан обновлением. */
+  /** True when the local file was modified manually and will be overwritten. */
   localModified: boolean;
 }
 
@@ -446,7 +440,6 @@ export interface LauncherUpdateInfo {
   publishedAt: string | null;
 }
 
-/** Веб-ссылки, которые открываются из интерфейса (заданы в endpoints.rs). */
 export interface AppLinks {
   modrinthProject: string;
   horizonMod: string;
@@ -455,7 +448,6 @@ export interface AppLinks {
 }
 
 export const api = {
-  // Аккаунты
   getAccounts: () => invoke<AccountsStore>('get_accounts'),
   createAccount: (username: string) => invoke<AccountsStore>('create_account', { username }),
   setActiveAccount: (accountId: string) => invoke<AccountsStore>('set_active_account', { accountId }),
@@ -465,7 +457,6 @@ export const api = {
   getActiveAccount: () => invoke<OfflineAccount | null>('get_active_account'),
   microsoftLogin: () => invoke<AccountsStore>('microsoft_login'),
 
-  // Скины и плащи
   getSkin: (accountId: string) => invoke<SkinProfile>('get_skin', { accountId }),
   uploadSkin: (accountId: string, filePath: string, variant: SkinVariant) =>
     invoke<SkinProfile>('upload_skin', { accountId, filePath, variant }),
@@ -475,7 +466,6 @@ export const api = {
   removeCape: (accountId: string) => invoke<SkinProfile>('remove_cape', { accountId }),
   pickSkinFile: () => invoke<string | null>('pick_skin_file'),
 
-  // Сборки
   getInstances: () => invoke<Instance[]>('get_instances'),
   createInstance: (request: CreateInstanceRequest) => invoke<Instance>('create_instance', { request }),
   updateInstance: (request: UpdateInstanceRequest) => invoke<Instance>('update_instance', { request }),
@@ -521,7 +511,6 @@ export const api = {
   importInstanceArchive: (filePath: string) =>
     invoke<Instance>('import_instance_archive', { filePath }),
 
-  // Настройки
   getSettings: () => invoke<AppSettings>('get_settings'),
   saveSettings: (settings: AppSettings) => invoke<AppSettings>('save_settings_cmd', { settings }),
   getSystemInfo: () => invoke<SystemInfo>('get_system_info'),
@@ -533,14 +522,12 @@ export const api = {
   openExternalUrl: (url: string) => invoke<void>('open_external_url', { url }),
   quitApp: (stopGames: boolean) => invoke<void>('quit_app', { stopGames }),
 
-  // Java
   getJavaRuntimes: () => invoke<JavaRuntime[]>('get_java_runtimes'),
   downloadJavaRuntime: (majorVersion: number) =>
     invoke<JavaRuntime>('download_java_runtime', { majorVersion }),
   ensureJavaRuntime: (majorVersion: number) =>
     invoke<JavaRuntime>('ensure_java_runtime', { majorVersion }),
 
-  // Версии и запуск
   getVersionCatalog: () => invoke<VersionCatalog>('get_version_catalog'),
   getInstallStatus: (versionId: string) => invoke<boolean>('get_install_status', { versionId }),
   prepareInstance: (instanceId: string) => invoke<void>('prepare_instance', { instanceId }),
@@ -549,7 +536,6 @@ export const api = {
   terminateInstance: (instanceId: string) => invoke<boolean>('terminate_instance', { instanceId }),
   getRunningInstances: () => invoke<string[]>('get_running_instances'),
 
-  // Очередь задач установки
   listJobs: () => invoke<DownloadJob[]>('list_jobs'),
   pauseJob: (jobId: string) => invoke<void>('pause_job', { jobId }),
   resumeJob: (jobId: string) => invoke<void>('resume_job', { jobId }),
@@ -577,7 +563,6 @@ export const api = {
   importDropContent: (instanceId: string, path: string) =>
     invoke<DropImportResult>('import_drop_content', { instanceId, path }),
 
-  // Моды (Modrinth)
   searchModrinthMods: (request: SearchModrinthRequest) =>
     invoke<ModrinthSearchResult>('search_modrinth_mods', { request }),
   getModrinthProject: (projectId: string) =>
@@ -609,7 +594,6 @@ export const api = {
   installLocalMod: (instanceId: string, filePath: string) =>
     invoke<InstalledModFile>('install_local_mod', { instanceId, filePath }),
 
-  // Моды (Horizon)
   searchHorizonMods: (request: SearchHorizonModsRequest) =>
     invoke<HorizonModsSearchResult>('search_horizon_mods', { request }),
   getHorizonModDetails: (projectId: string) =>

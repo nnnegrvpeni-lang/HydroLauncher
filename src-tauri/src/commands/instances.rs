@@ -468,7 +468,6 @@ pub async fn list_instance_worlds(
         return Ok(Vec::new());
     }
 
-    // Размер больших миров считаем один раз и переиспользуем, пока мир не изменился.
     let cache_path = paths
         .instance_dir(&data_dir, &instance_id)
         .join("worlds-cache.json");
@@ -539,7 +538,6 @@ pub async fn list_instance_worlds(
     Ok(worlds)
 }
 
-/// Создаёт zip-архив мира в `<сборка>/backups`.
 #[tauri::command]
 pub async fn backup_instance_world(
     state: State<'_, AppState>,
@@ -636,7 +634,6 @@ pub async fn delete_instance_world(
             return Err(AppError::NotFound("Мир не найден".into()));
         }
         tokio::fs::remove_dir_all(&target).await?;
-        // Сбрасываем кэш размеров: записи удалённого мира больше не нужны.
         let _ = tokio::fs::remove_file(
             paths
                 .instance_dir(&data_dir, &instance.id)
@@ -661,7 +658,6 @@ fn instance_latest_log(
 
 const LOG_TAIL_BYTES: u64 = 512 * 1024;
 
-/// Читает последние строки лога, не загружая весь файл в память.
 async fn read_log_tail(path: &Path, max_lines: usize) -> AppResult<Vec<String>> {
     if !path.is_file() {
         return Ok(Vec::new());
@@ -680,7 +676,7 @@ async fn read_log_tail(path: &Path, max_lines: usize) -> AppResult<Vec<String>> 
     let mut buffer = Vec::new();
     file.read_to_end(&mut buffer).await?;
 
-    // Первая строка обрезанного куска почти наверняка неполная.
+    // Drop the truncated leading line when seeking mid-file.
     if start > 0 {
         if let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
             buffer.drain(..=position);
@@ -743,7 +739,6 @@ pub async fn open_instance_log(
     Ok(())
 }
 
-/// Экспортирует сборку целиком (моды, конфиги, миры) в zip.
 #[tauri::command]
 pub async fn export_instance_archive(
     app: tauri::AppHandle,
@@ -751,7 +746,7 @@ pub async fn export_instance_archive(
     registry: State<'_, crate::services::launch_service::LaunchRegistry>,
     instance_id: String,
 ) -> Result<Option<crate::services::instance_archive_service::ExportedInstanceArchive>, AppError> {
-    // Проверяем существование и занятость до диалога, а архив пишем под резервом слота.
+    // Check idle state before prompting so the user doesn't pick a path only to fail; reserve slot during export.
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
     shared::ensure_instance_idle(&registry, &instance.id).await?;

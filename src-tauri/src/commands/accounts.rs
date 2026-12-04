@@ -51,7 +51,6 @@ pub async fn delete_account(
 ) -> Result<AccountsStore, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let store = account_service::delete_account(&paths, &data_dir, &account_id).await?;
-    // Для офлайн-аккаунта это просто no-op.
     let _ = microsoft_auth_service::remove_credentials(&paths, &data_dir, &account_id).await;
     Ok(store)
 }
@@ -71,8 +70,6 @@ pub async fn get_active_account(
     Ok(active)
 }
 
-/// Открывает окно входа Microsoft и ждёт, пока пользователь завершит вход.
-/// Окно живёт до десяти минут; закрытие окна считается отменой.
 #[tauri::command]
 pub async fn microsoft_login(
     app: tauri::AppHandle,
@@ -166,8 +163,7 @@ pub async fn microsoft_login(
     };
     let _ = window.close();
 
-    // Токены временно сохраняются под новым ID. Если такой Microsoft-аккаунт
-    // уже есть, `upsert_microsoft_account` вернёт его ID, а токены переедут.
+    // Save tokens under a temporary ID first; upsert_microsoft_account migrates them if the account already exists.
     let temporary_id = uuid::Uuid::new_v4().to_string();
     let profile =
         microsoft_auth_service::finish_login(&paths, &data_dir, &temporary_id, &code, &flow)

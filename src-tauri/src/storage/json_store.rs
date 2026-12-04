@@ -8,14 +8,11 @@ use std::sync::{Arc, OnceLock};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
-/// Замок на конкретный файл или именованную операцию. Без него два
-/// параллельных read-modify-write (например, статистика после выхода из игры и
-/// правка сборки из интерфейса) затирают изменения друг друга.
 static FILE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn normalized(path: &Path) -> String {
-    // Windows не различает регистр и разделители путей — приводим ключ к единому виду.
+    // Normalize case and separators so Windows path variants share one lock key.
     path.to_string_lossy()
         .replace('\\', "/")
         .trim_end_matches('/')
@@ -42,7 +39,6 @@ async fn lock_named(key: String) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
-/// Захватывает внутрипроцессный и межпроцессный замок файла (на время read-modify-write).
 pub async fn lock_file(path: &Path) -> FileLockGuard {
     let in_proc = lock_named(normalized(path)).await;
     let lock_path = PathBuf::from(format!("{}.lck", path.display()));
@@ -69,8 +65,6 @@ pub async fn lock_file(path: &Path) -> FileLockGuard {
     }
 }
 
-/// Замок для операции без одного файла: установка версии в общую папку,
-/// выгрузка архива и т. п. Ключ должен быть стабильным между вызовами.
 pub async fn lock_key(key: &str) -> OwnedMutexGuard<()> {
     lock_named(format!("op:{key}")).await
 }
@@ -96,7 +90,7 @@ fn quarantine_path(path: &Path) -> PathBuf {
     path.with_file_name(format!("{stem}.corrupt-{stamp}-{seq}.{ext}"))
 }
 
-/// Читает файл, не заходя в замок. Вызывать только под `lock_file`.
+/// Caller must hold `lock_file`.
 pub async fn read_locked<T>(path: &Path) -> AppResult<T>
 where
     T: DeserializeOwned + Default,
@@ -115,7 +109,7 @@ where
         }
     }
 
-    // Основной файл пропал между переименованиями — поднимаем резервную копию.
+    // Restore from backup if the primary file disappeared mid-rename.
     let backup = backup_path(path);
     if tokio::fs::try_exists(&backup).await? {
         let bytes = tokio::fs::read(&backup).await?;
@@ -127,8 +121,6 @@ where
     Ok(T::default())
 }
 
-/// Битый файл не должен блокировать лаунчер: сохраняем его рядом и
-/// возвращаемся к резервной копии или к значениям по умолчанию.
 async fn recover_from_backup<T>(path: &Path, err: serde_json::Error) -> AppResult<T>
 where
     T: DeserializeOwned + Default,
@@ -159,7 +151,7 @@ where
     Ok(T::default())
 }
 
-/// Пишет файл, не заходя в замок. Вызывать только под `lock_file`.
+/// Caller must hold `lock_file`.
 pub async fn write_locked<T>(path: &Path, value: &T) -> AppResult<()>
 where
     T: Serialize,
@@ -181,7 +173,7 @@ where
         file.sync_all().await?;
     }
 
-    // Прежняя версия остаётся резервной копией на случай обрыва записи.
+    // Keep the previous version as a backup in case the write is interrupted.
     let backup = backup_path(path);
     if tokio::fs::try_exists(path).await? {
         let _ = tokio::fs::remove_file(&backup).await;

@@ -182,7 +182,6 @@ pub async fn update_horizon_binaries(
     .await
 }
 
-/// Пинг сервера по протоколу Minecraft Server List Ping.
 #[tauri::command]
 pub async fn ping_server(
     address: String,

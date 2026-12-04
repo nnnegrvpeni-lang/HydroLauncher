@@ -1,9 +1,5 @@
 import { translateIn, type Language } from './translate';
 
-/**
- * Динамические сообщения прогресса приходят с бэкенда уже собранными.
- * Для английского переводим их по шаблонам, статические фразы берём из словаря.
- */
 const RULES: Array<{ pattern: RegExp; render: (match: RegExpMatchArray) => string }> = [
   {
     pattern: /^Ассеты: (\d+) \/ (\d+)$/,

@@ -7,7 +7,6 @@ import { cn } from '../../utils/cn';
 export interface SelectMenuOption {
   value: string;
   label: string;
-  /** Дополнительная строка справа: версия, вендор, подсказка. */
   hint?: string;
   title?: string;
 }
@@ -16,12 +15,10 @@ interface SelectMenuProps {
   value: string;
   options: SelectMenuOption[];
   onChange: (value: string) => void;
-  /** Текст кнопки, когда значение пустое или не найдено среди опций. */
   placeholder?: string;
   ariaLabel?: string;
   disabled?: boolean;
   className?: string;
-  /** Дополнительный текст под кнопкой. */
   hint?: string;
 }
 
@@ -29,15 +26,6 @@ const GAP = 4;
 const EDGE = 8;
 const MAX_HEIGHT = 224;
 
-/**
- * Выпадающий список в стиле лаунчера. Нативные `<select>` и `<datalist>`
- * рисуют системное меню, которое выбивается из «жидкого стекла» и на Windows
- * выглядит как браузерное.
- *
- * Список рендерится в портал с `position: fixed`, поэтому его не срезает
- * прокрутка модального окна: он всегда открывается вниз под кнопкой и только
- * у самого нижнего края экрана разворачивается вверх.
- */
 export function SelectMenu({
   value,
   options,
@@ -64,7 +52,6 @@ export function SelectMenu({
     if (disabled) setOpen(false);
   }, [disabled]);
 
-  // Пересчитываем позицию при открытии и при любом изменении раскладки.
   useLayoutEffect(() => {
     if (!open) {
       setRect(null);
@@ -106,7 +93,7 @@ export function SelectMenu({
     };
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
-      // Иначе Escape заодно закроет родительское модальное окно.
+      // Stop Escape so parent modals stay open.
       event.stopPropagation();
       setOpen(false);
     };

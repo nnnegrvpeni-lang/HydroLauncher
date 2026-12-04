@@ -741,7 +741,6 @@ function StorageGroup() {
       await api.validateDataDir(dir);
       await save({ ...settings, dataDir: dir });
       setError(null);
-      // Папка данных сменилась — перечитываем сборки, профили, задачи и отчёт о месте.
       await Promise.all([
         useInstancesStore.getState().load(),
         useAccountsStore.getState().load(),

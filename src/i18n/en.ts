@@ -1,9 +1,5 @@
-/**
- * Английские переводы. Ключ — точная русская фраза из интерфейса.
- * Если фразы нет в словаре, показывается русский вариант.
- */
 export const en: Record<string, string> = {
-  // Общее
+  // Common
   Отмена: 'Cancel',
   Удалить: 'Delete',
   'Удалить навсегда': 'Delete permanently',
@@ -23,7 +19,7 @@ export const en: Record<string, string> = {
   'Закрыть уведомление': 'Dismiss notification',
   'Сохранить название': 'Save name',
 
-  // Навигация
+  // Navigation
   Обзор: 'Overview',
   Сборки: 'Instances',
   Моды: 'Mods',
@@ -42,7 +38,7 @@ export const en: Record<string, string> = {
   'HydroLauncher {version} — открыть страницу релиза':
     'HydroLauncher {version} — open the release page',
 
-  // Очередь задач
+  // Job queue
   Загрузки: 'Downloads',
   Задачи: 'Tasks',
   'В очереди': 'Queued',
@@ -65,7 +61,7 @@ export const en: Record<string, string> = {
   'Проверка установки…': 'Verifying installation…',
   'Сохранение списка модов…': 'Saving the mod list…',
 
-  // Канал обновлений и память
+  // Update channel & memory
   Стабильный: 'Stable',
   Бета: 'Beta',
   Альфа: 'Alpha',
@@ -88,7 +84,7 @@ export const en: Record<string, string> = {
     'Automatic mode picks the required Java version',
   'Свой путь к Java (необязательно)': 'Custom Java path (optional)',
 
-  // Предпросмотр обновлений
+  // Update preview
   'Обновить все моды?': 'Update all mods?',
   'Обновить мод?': 'Update mod?',
   'Файлы будут заменены новыми версиями с Modrinth':
@@ -98,7 +94,7 @@ export const en: Record<string, string> = {
   'Файл изменён вручную — обновление заменит его':
     'The file was modified manually — the update will replace it',
 
-  // Настройки
+  // Settings
   'Профили игроков, тема оформления, память и файлы лаунчера':
     'Player profiles, appearance, memory and launcher files',
   'Профили и вид': 'Profiles & appearance',
@@ -179,7 +175,7 @@ export const en: Record<string, string> = {
   'Нечего удалять: все версии Horizon используются сборками':
     'Nothing to remove: all Horizon versions are used by instances',
 
-  // Сборки
+  // Instances
   'Изолированные профили игры с отдельными мирами, модами и параметрами':
     'Isolated game profiles with their own worlds, mods and settings',
   'Создать сборку': 'Create instance',
@@ -210,7 +206,7 @@ export const en: Record<string, string> = {
   'Создана копия «{name}»': 'Created a copy: “{name}”',
   'Сборка экспортирована: {path}': 'Instance exported: {path}',
 
-  // Главная
+  // Home
   'Добро пожаловать в HydroLauncher': 'Welcome to HydroLauncher',
   'Чистый лаунчер для Java Edition и нативного движка Horizon (Rust) с офлайн-профилями и встроенным каталогом модов.':
     'A clean launcher for Java Edition and the native Horizon engine (Rust), with offline profiles and a built-in mod catalog.',
@@ -228,7 +224,7 @@ export const en: Record<string, string> = {
   'Создать профиль': 'Create profile',
   'Каталог модов': 'Mod catalog',
 
-  // Миры и моды сборки
+  // Worlds & mods
   Миры: 'Worlds',
   'Загрузка миров…': 'Loading worlds…',
   'Миров пока нет': 'No worlds yet',
@@ -249,7 +245,7 @@ export const en: Record<string, string> = {
   'Консоль сборки': 'Instance console',
   'Установить моды': 'Install mods',
 
-  // Отчёт о краше
+  // Crash report
   'Игра завершилась с ошибкой': 'The game crashed',
   Сборка: 'Instance',
   'Код завершения': 'Exit code',
@@ -262,7 +258,7 @@ export const en: Record<string, string> = {
   'Отчёт скопирован в буфер обмена': 'Report copied to clipboard',
   'Не удалось скопировать отчёт': 'Failed to copy the report',
 
-  // Ошибки интерфейса
+  // UI errors
   'Интерфейс столкнулся с ошибкой': 'The interface ran into an error',
   'Сборки и настройки не пострадали. Перезапустите интерфейс, а если ошибка повторится — приложите текст ниже к отчёту.':
     'Your instances and settings are safe. Restart the interface, and if the error repeats, attach the text below to your report.',
@@ -270,7 +266,7 @@ export const en: Record<string, string> = {
   'Скопировать текст ошибки': 'Copy error text',
   'Не удалось подготовить сборку: {error}': 'Failed to prepare the instance: {error}',
 
-  // Выход при запущенной игре
+  // Quit confirmation
   'Игра ещё запущена': 'The game is still running',
   'Если выйти сейчас, Minecraft продолжит работать, но лаунчер про него забудет — остановить игру можно будет только через диспетчер задач.':
     'If you quit now, Minecraft keeps running, but the launcher will forget about it — you will have to stop the game from Task Manager.',
@@ -278,7 +274,7 @@ export const en: Record<string, string> = {
   'Остановить игру и выйти': 'Stop the game and quit',
   'Остановите игру перед установкой модов': 'Stop the game before installing mods',
 
-  // Прогресс подготовки сборки
+  // Prepare progress
   'Файлы готовы к запуску': 'Files are ready to launch',
   'Скачивание клиента Minecraft…': 'Downloading the Minecraft client…',
   'Клиент скачан': 'Client downloaded',
@@ -307,7 +303,7 @@ export const en: Record<string, string> = {
   'Логов пока нет — запустите сборку, чтобы увидеть вывод процесса.':
     'No logs yet — launch the instance to see the process output.',
 
-  // Бэкапы миров и архивы сборок
+  // Backups & archives
   'Резервные копии': 'Backups',
   'Резервных копий пока нет': 'No backups yet',
   Восстановить: 'Restore',
@@ -334,7 +330,7 @@ export const en: Record<string, string> = {
   'Сборка «{name}» закрыта': 'Instance “{name}” closed',
   'Сборка «{name}»: код {code}': 'Instance “{name}”: exit code {code}',
 
-  // Ошибки
+  // Errors
   'Эта сборка уже запускается': 'This instance is already starting',
   'Остановите игру перед этим действием': 'Stop the game before doing this',
   'Сборка не найдена': 'Instance not found',
@@ -361,12 +357,12 @@ export const en: Record<string, string> = {
   Обновления: 'Updates',
   Папка: 'Folder',
 
-  // Обратная связь
+  // Feedback
   'Обратная связь': 'Feedback',
   'Баги и предложения — в GitHub Issues': 'Bugs and ideas go to GitHub Issues',
   'Сообщить о проблеме': 'Report a problem',
 
-  // Главная: быстрый запуск и док
+  // Home quick play & dock
   'Войти на {address}': 'Join {address}',
   'Удалить сервер': 'Remove server',
   'В избранное': 'Add to favorites',
@@ -400,7 +396,7 @@ export const en: Record<string, string> = {
   'Копировать все логи': 'Copy all logs',
   'Очистить консоль': 'Clear console',
 
-  // Каталог модов
+  // Mods catalog
   Каталог: 'Catalog',
   '{count} проектов': '{count} projects',
   'Установка в': 'Installing into',
@@ -475,7 +471,7 @@ export const en: Record<string, string> = {
   'Нет доступных версий для этой конфигурации':
     'No versions available for this configuration',
 
-  // Управление модами сборки
+  // Instance mods
   модов: 'mods',
   шейдеров: 'shaders',
   ресурспаков: 'resource packs',
@@ -517,7 +513,7 @@ export const en: Record<string, string> = {
   'Выберите сборку, совместимую с этим модом':
     'Choose an instance compatible with this mod',
 
-  // Создание сборки
+  // Create instance
   'Кастомная конфигурация, модпак Modrinth или импорт .mrpack':
     'Custom setup, Modrinth modpack or .mrpack import',
   Кастомная: 'Custom',
@@ -567,7 +563,7 @@ export const en: Record<string, string> = {
     'There are no builds of this mod loader for Minecraft {version}. Pick another loader or game version.',
   'Доступно: {count}': 'Available: {count}',
 
-  // Профили
+  // Accounts
   'Новый офлайн-профиль': 'New offline profile',
   'Новый профиль': 'New profile',
   'Официальный аккаунт Microsoft или локальный профиль':
@@ -619,7 +615,7 @@ export const en: Record<string, string> = {
   'Никнейм игрока': 'Player nickname',
   'Например, Steve': 'For example, Steve',
 
-  // Параметры сборки
+  // Instance settings
   'Название сборки': 'Instance name',
   'Эта сборка работает на нативном движке': 'This instance runs on the native',
   '. Лимиты памяти JVM, путь к Java и JVM-аргументы не используются.':
@@ -643,7 +639,7 @@ export const en: Record<string, string> = {
   'Версия модлоадера ({loader})': 'Mod loader version ({loader})',
   'Авто (последняя стабильная)': 'Auto (latest stable)',
 
-  // Карточка мода
+  // Mod details
   'Описание не предоставлено автором.': 'No description provided by the author.',
   Скачиваний: 'Downloads',
   Подписчиков: 'Followers',
@@ -677,7 +673,7 @@ export const en: Record<string, string> = {
   Vanilla: 'Vanilla',
   Horizon: 'Horizon',
 
-  // Оформление сборок
+  // Instance icons
   'Оформление сборки': 'Instance appearance',
   'Фон и предмет для карточки, дока и окна сборки':
     'Background and symbol for the card, dock and instance window',

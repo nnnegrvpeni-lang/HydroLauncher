@@ -27,8 +27,6 @@ fn default_backup_retention() -> usize {
     5
 }
 
-/// Канал обновлений контента. Определяет, какие версии модов считаются
-/// доступными: стабильный канал игнорирует бета- и альфа-сборки.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {
@@ -40,8 +38,6 @@ pub enum ReleaseChannel {
 }
 
 impl ReleaseChannel {
-    /// Разрешает ли канал версию с указанным типом Modrinth
-    /// (`release`, `beta`, `alpha`).
     pub fn allows(self, version_type: &str) -> bool {
         match self {
             ReleaseChannel::Stable => version_type == "release",
@@ -77,8 +73,6 @@ mod tests {
     }
 }
 
-/// Новые поля получают значения по умолчанию: обновление лаунчера не должно
-/// ломать уже сохранённые настройки.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct AppSettings {
@@ -87,14 +81,12 @@ pub struct AppSettings {
     pub default_memory_mb: u64,
     pub max_concurrent_downloads: usize,
     pub close_on_launch: bool,
-    /// Сворачивать окно в трей при нажатии на крестик вместо выхода.
     pub close_to_tray: bool,
     pub language: Language,
     pub auto_backup_worlds: bool,
     pub backup_retention: usize,
     pub show_snapshots: bool,
     pub custom_java_paths: Vec<String>,
-    /// Канал обновлений модов и модпаков.
     pub release_channel: ReleaseChannel,
 }
 
@@ -122,7 +114,6 @@ impl Default for AppSettings {
 pub struct SystemInfo {
     pub total_memory_mb: u64,
     pub available_memory_mb: u64,
-    /// Рекомендуемый лимит памяти для сборок.
     pub recommended_memory_mb: u64,
     pub cpu_cores: usize,
     pub os_name: String,

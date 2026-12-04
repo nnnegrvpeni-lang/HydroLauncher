@@ -12,7 +12,6 @@ interface ModalProps {
   children: React.ReactNode;
   footer?: React.ReactNode;
   className?: string;
-  /** Открывает окно поверх другого модального окна (например, редактор оформления). */
   stacked?: boolean;
 }
 
@@ -31,8 +30,7 @@ export function Modal({
     if (!open) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
-      // Вложенное окно перехватывает Escape в capture-фазе, иначе
-      // вместе с ним закрылось бы и родительское окно.
+      // Stop Escape in capture phase so nested modals don't close their parent.
       if (stacked) e.stopPropagation();
       onClose();
     };

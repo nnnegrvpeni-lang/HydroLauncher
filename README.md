@@ -3,228 +3,200 @@
 [![Release](https://img.shields.io/github/v/release/nnnegrvpeni-lang/HydroLauncher?label=release&color=b4cdb0)](https://github.com/nnnegrvpeni-lang/HydroLauncher/releases/latest)
 [![Build](https://img.shields.io/github/actions/workflow/status/nnnegrvpeni-lang/HydroLauncher/release.yml?label=build)](https://github.com/nnnegrvpeni-lang/HydroLauncher/actions/workflows/release.yml)
 
-Десктопный лаунчер Minecraft на базе **Tauri v2 + React 19 + Rust** с интерфейсом в стиле «жидкое стекло». Поддерживает классическую **Java Edition** (Vanilla, Fabric, Forge, NeoForge, Quilt) и нативный Rust-движок **Horizon**. Собирается под Windows, Linux и macOS.
+Desktop Minecraft launcher built with **Tauri v2 + React 19 + Rust** and a Liquid Glass interface. Supports **Minecraft Java Edition** (Vanilla, Fabric, Forge, NeoForge, Quilt) and the native Rust **Horizon** engine on Windows, Linux, and macOS.
 
 ---
 
-## Скриншоты
+## Screenshots
 
-![Главная страница — тема «Ночь»](screenshots/home-night.png)
+![Home — Night theme](screenshots/home-night.png)
 
-| Сборки | Каталог модов (Modrinth) |
+| Instances | Mod Catalog (Modrinth) |
 | --- | --- |
-| ![Сборки](screenshots/instances-night.png) | ![Каталог модов](screenshots/mods-night.png) |
+| ![Instances](screenshots/instances-night.png) | ![Mod Catalog](screenshots/mods-night.png) |
 
-| Моды сборки | Настройки |
+| Instance Mods | Settings |
 | --- | --- |
-| ![Моды сборки](screenshots/instance-mods-night.png) | ![Настройки](screenshots/settings-night.png) |
+| ![Instance Mods](screenshots/instance-mods-night.png) | ![Settings](screenshots/settings-night.png) |
 
 <details>
-<summary>Другие темы оформления («Сумерки» и «День»)</summary>
+<summary>Other themes (Dusk & Day)</summary>
 
-| Сумерки | День |
+| Dusk | Day |
 | --- | --- |
-| ![Главная — тема «Сумерки»](screenshots/home-sumerki.png) | ![Главная — тема «День»](screenshots/home-day.png) |
+| ![Home — Dusk theme](screenshots/home-sumerki.png) | ![Home — Day theme](screenshots/home-day.png) |
 
 </details>
 
-_Скриншоты сделаны в HydroLauncher 0.2.7._
+_Screenshots captured in HydroLauncher 0.2.7._
 
 ---
 
-## Возможности
+## Features
 
-- **Изолированные сборки** — отдельные папки игры, миры, моды, шейдеры, ресурспаки, скриншоты и параметры для каждого профиля.
-- **Модлоадеры Java Edition** — автоматическая установка **Vanilla**, **Fabric**, **Forge**, **NeoForge** и **Quilt**.
-- **Интеграция с Modrinth** — поиск и установка модов, шейдеров, ресурспаков и модпаков (`.mrpack`), автоматическое разрешение зависимостей, переключение версий и проверка обновлений.
-- **Поддержка Horizon (Rust)** — запуск сборок на нативном движке Horizon, выбор версии бинарников с отдельным хранением для каждого релиза, автообновление Nightly-сборок и каталог модов Horizon (`.hmod`, `.hnmod`, `.hshader`, `.zip`). Бинарники движка зависят от платформы и наличия их в релизах Horizon; Java Edition работает везде.
-- **Автоопределение и скачивание Java** — автоматический поиск установленной Java (управляемой или системной) и загрузка подходящей версии **Adoptium Temurin JRE** при её отсутствии.
-- **Изолированная консоль** — отдельные логи для каждой сборки с копированием и очисткой прямо в окне сборки и на главной странице.
-- **Быстрый запуск (Quick Play)** — быстрый вход в сохранённые миры и на серверы с главной страницы: онлайн, число игроков, задержка и избранное.
-- **Перетаскивание файлов** — `.mrpack`, архив сборки, мир, ресурспак или мод можно перетащить в окно: тип определяется по содержимому, а для контента выбирается целевая сборка.
-- **Очередь установки** — до двух операций одновременно, сериализация по одной сборке, пауза, отмена, повтор и история задач, которая переживает перезапуск.
-- **Каналы обновлений** — `stable`, `beta` и `alpha`: предпросмотр обновления с текущей и новой версией, проверка SHA-1 установленных файлов и защита вручную изменённых модов от перезаписи.
-- **Управление хранилищем** — отчёт по категориям и сборкам, безопасная очистка только кэша и логов без затрагивания миров и настроек.
-- **Уведомления и трей** — системные уведомления о выходе и краше игры, прогресс подготовки в подсказке иконки трея.
-- **Моды в один клик** — установка локального `.jar`, обновление всех найденных обновлений и автоустановка зависимостей.
-- **Миры и резервные копии** — вкладка «Миры» в карточке сборки: размер и дата каждого мира, история zip-копий с восстановлением, авто-бэкап изменившихся миров перед запуском.
-- **Дублирование и экспорт** — копия сборки вместе с модами, конфигами и мирами, экспорт в `.mrpack` для Modrinth и полный архив `.zip` с импортом на другой машине.
-- **Оформление сборок** — свой фон-градиент и предмет для каждой сборки: выбор из набора иллюстраций, кнопка «Случайно» и автоматическое оформление для старых сборок.
-- **Трей и отчёты о крашах** — иконка в системном трее, настройка «сворачивать в трей при закрытии» и окно с кодом возврата и хвостом лога при аварийном завершении игры.
-- **Офлайн-профили** — локальные аккаунты (`OfflinePlayer:<name>`, UUID v3) без привязки к внешним серверам авторизации.
-- **Два языка интерфейса** — русский и английский с переключением в настройках без перезапуска.
-- **Темы оформления** — «Сумерки», «Ночь» и «День» с полупрозрачными стеклянными панелями и фоном мира.
-- **Проверка обновлений** — тихое уведомление о новой версии лаунчера со ссылкой на страницу релиза.
+- **Isolated Instances** — Separate game directory, worlds, mods, shaders, resource packs, screenshots, and launch settings per instance.
+- **Java Edition Mod Loaders** — Automatic installation for **Vanilla**, **Fabric**, **Forge**, **NeoForge**, and **Quilt**.
+- **Modrinth Integration** — Browse and install mods, shaders, resource packs, and modpacks (`.mrpack`) with dependency resolution, version switching, and update checks.
+- **Horizon Engine (Rust)** — Native launcher runtime without JVM, per-tag binary storage, optional automatic nightly updates, and the Horizon catalog (`.hmod`, `.hnmod`, `.hshader`, `.zip`). Engine binaries depend on platform availability in Horizon releases; Java Edition works on all platforms.
+- **Microsoft Accounts & Skins** — Full Microsoft OAuth sign-in (Xbox Live / XSTS / Minecraft Services) alongside offline profiles (`OfflinePlayer:<name>` UUID v3), plus an interactive 3D skin preview and skin/cape management.
+- **Automatic Java Detection & Download** — Discovers system and managed JDK/JRE installs or downloads a compatible **Adoptium Temurin JRE** automatically.
+- **Per-Instance Log Console** — Live stdout/stderr stream and `logs/latest.log` history with copy and clear controls.
+- **Quick Play** — Launch directly into saved worlds or servers from the Home page with server ping, online player count, latency, and favorites.
+- **Drag & Drop Import** — Drop `.mrpack`, HydroLauncher `.zip` archives, Prism/MultiMC folders or `.zip`s, worlds, resource packs, or `.jar` mods directly into the window.
+- **Background Download Queue** — Up to 2 concurrent jobs with per-instance serialization, pause/resume/cancel/retry, and persisted task history (`jobs.json`).
+- **Update Channels & SHA-1 Safety** — `stable`, `beta`, and `alpha` release channels with changelog/size preview and protection against overwriting locally modified files.
+- **Storage Management** — Breakdown by category and instance plus safe cache/log cleanup without touching worlds or configuration.
+- **Worlds & Backups** — World sizes, screenshots, zip backup history, one-click restore, and optional auto-backup before launch with configurable retention.
+- **Duplicate & Export** — Duplicate instances or export to `.mrpack` (Modrinth) and full portable `.zip` archives.
+- **Custom Instance Artwork** — Per-instance gradient backgrounds and item icons with randomization.
+- **System Tray & Crash Reports** — Minimize/close to tray, native exit/crash notifications, and a crash dialog showing exit code and log tail.
+- **Themes & Languages** — Dusk, Night, Day, and System theme sync; instant English and Russian UI switching.
+- **Update Checker** — Quiet release check on GitHub linking to the latest release page.
 
 ---
 
-## Стек технологий
+## Tech Stack
 
 - **Frontend:** React 19, TypeScript, Vite 6, Tailwind CSS v4, Zustand, Lucide Icons
 - **Backend:** Tauri v2, Rust, `tokio`, `reqwest`, `serde`
-- **Хранилище:** локальные JSON-файлы с атомарной записью (`write temp + rename`)
+- **Storage:** Atomic JSON persistence (`write temp + rename` with `.bak` recovery and file locks)
 
 ---
 
-## Структура проекта
+## Project Structure
 
 ```text
 HydroLauncher/
-├── index.html                        # Точка входа Vite
-├── package.json                      # Скрипты и зависимости фронтенда
+├── index.html                        # Vite entry point
+├── package.json                      # Frontend scripts and dependencies
 ├── LICENSE                           # GNU GPL v3.0 only
-├── THIRD_PARTY_NOTICES.md            # Атрибуция сторонних материалов (иллюстрации Modrinth)
-├── public/instance-icons/            # Иллюстрации оформления сборок (GPL-3.0, Modrinth)
+├── THIRD_PARTY_NOTICES.md            # Third-party attributions (Modrinth icons)
+├── public/instance-icons/            # Instance artwork assets (GPL-3.0, Modrinth)
 ├── src/                              # Frontend (React + TypeScript)
-│   ├── api/                          # Обёртка над Tauri IPC, события и mock-режим для браузера
-│   ├── components/                   # UI-компоненты и модальные окна
-│   │   ├── ui/                       # Базовые элементы (Button, Modal, Switch, ProgressBar, EmptyState)
-│   │   ├── TitleBar.tsx              # Кастомная шапка окна, навигация и быстрый профиль
-│   │   ├── ToastHost.tsx             # Всплывающие уведомления о прогрессе и ошибках
-│   │   ├── CrashReportModal.tsx      # Отчёт об аварийном завершении игры
-│   │   ├── CreateInstanceModal.tsx   # Создание сборки (версия, лоадер, Horizon, .mrpack)
-│   │   ├── InstanceIcon.tsx          # Плитка оформления сборки (фон-градиент + предмет)
-│   │   ├── InstanceIconEditorModal.tsx # Редактор оформления сборки
-│   │   ├── InstanceModsModal.tsx     # Детали сборки: моды, шейдеры, ресурспаки, миры, скриншоты, логи
-│   │   ├── InstanceSettingsModal.tsx # Настройки сборки (память, Java, аргументы JVM)
-│   │   ├── LogConsole.tsx            # Консоль вывода процесса игры
-│   │   └── VoxelStageCanvas.tsx      # 3D/воксельная сцена на главной странице
+│   ├── api/                          # Tauri IPC wrappers, events, and browser dev mock
+│   ├── components/                   # UI components and modals
+│   │   ├── ui/                       # Base primitives (Button, Modal, SelectMenu, Switch, ProgressBar, EmptyState)
+│   │   ├── TitleBar.tsx              # Custom titlebar, navigation, account switcher
+│   │   ├── ToastHost.tsx             # Toast notifications
+│   │   ├── DownloadsButton.tsx       # Background jobs popover
+│   │   ├── CrashReportModal.tsx      # Crash dialog with log tail
+│   │   ├── CreateInstanceModal.tsx   # Custom, Modrinth modpack, and .mrpack import wizard
+│   │   ├── InstanceIcon.tsx          # Instance artwork badge
+│   │   ├── InstanceIconEditorModal.tsx
+│   │   ├── InstanceModsModal.tsx     # Mods, shaders, resource packs, worlds, screenshots, logs
+│   │   ├── InstanceSettingsModal.tsx # Per-instance RAM, Java, args, loader, Horizon binaries
+│   │   ├── SkinModel3D.tsx           # Interactive 3D skin viewer
+│   │   └── VoxelStageCanvas.tsx      # Home voxel island canvas
 │   ├── pages/
-│   │   ├── HomePage.tsx              # Главная страница с выбранной сборкой и Quick Play
-│   │   ├── InstancesPage.tsx         # Сетка сборок с фильтрами и быстрым запуском
-│   │   ├── ModsPage.tsx              # Каталог модов (Modrinth + Horizon)
-│   │   └── SettingsPage.tsx          # Общие настройки, память, Java, тема, обновления Horizon
-│   ├── stores/                       # Состояние приложения (Zustand)
-│   ├── utils/                        # Утилиты, в том числе каталог оформления сборок (instanceIcons.ts)
-│   ├── i18n/                         # Локализация RU/EN (словарь и хук useI18n)
-│   └── theme.css                     # Токены темы, эффекты стекла и фон мира
+│   │   ├── HomePage.tsx              # Featured instance & Quick Play
+│   │   ├── InstancesPage.tsx         # Instance grid, filters, quick actions
+│   │   ├── ModsPage.tsx              # Modrinth & Horizon catalog
+│   │   ├── SkinsPage.tsx             # Microsoft skin & cape manager
+│   │   └── SettingsPage.tsx          # Profiles, launch defaults, Java, storage
+│   ├── stores/                       # Zustand stores
+│   ├── utils/                        # Shared utilities and icon definitions
+│   ├── i18n/                         # RU/EN localization dictionaries and helpers
+│   └── theme.css                     # Theme tokens and Glass styling
 │
 └── src-tauri/                        # Backend (Rust + Tauri v2)
-    ├── Cargo.toml                    # Зависимости Rust
-    ├── tauri.conf.json               # Конфигурация окна и сборки Tauri
+    ├── Cargo.toml                    # Rust dependencies
+    ├── tauri.conf.json               # Tauri app and bundler config
     └── src/
-        ├── config/endpoints.rs       # Централизованные URL внешних API (Mojang, Modrinth, Adoptium, Horizon)
-        ├── storage/                  # Централизованные пути (paths.rs) и атомарный JSON (json_store.rs)
-        ├── models/                   # Структуры данных и событий
-        ├── commands/                 # Tauri-команды, вызываемые с фронтенда
-        ├── services/                 # Бизнес-логика (загрузка, Java, лоадеры, Modrinth, Horizon, запуск)
-        └── bin/hydro_cli.rs          # Headless-бинарник hydro-cli
+        ├── config/endpoints.rs       # External API URLs and defaults
+        ├── storage/                  # AppPaths, bounded archive helpers, atomic JsonStore
+        ├── models/                   # Serializable structs and event payloads
+        ├── commands/                 # Tauri IPC command handlers
+        ├── services/                 # Download, Java, loaders, auth, skins, Horizon, launch
+        └── bin/hydro_cli.rs          # Headless hydro-cli binary
 ```
 
 ---
 
 ## CLI
 
-Кроме десктопного приложения собирается отдельный бинарник `hydro-cli`. Он
-работает с той же папкой данных и сервисами, но без окна — для скриптов и
-проверки состояния лаунчера.
+`hydro-cli` shares the same data directory and backend services without a GUI window for scripting and diagnostics:
 
 ```sh
-# Сборка
+# Build
 cargo build --manifest-path src-tauri/Cargo.toml --bin hydro-cli
 
-# Список сборок и отчёт по хранилищу
+# List instances and inspect storage
 hydro-cli instances
 hydro-cli storage
 
-# Безопасная очистка только кэша или логов
+# Clean cache or logs safely
 hydro-cli cleanup cache
 hydro-cli cleanup logs
 
-# Что за объект: модпак, сборка, мир, ресурспак или мод
+# Detect archive/folder type
 hydro-cli inspect path/to/file.zip
 
-# Импорт сборки или модпака
-hydro-cli import path/to/pack.mrpack
-hydro-cli import path/to/world.zip --instance <id>
+# Import an instance, modpack, world, resource pack, or mod
+hydro-cli import path/to/pack.mrpack --name "My Pack"
+hydro-cli import path/to/world.zip --instance <id-or-name>
 
-# Экспорт полного архива сборки
-hydro-cli export <id-или-имя> backup.zip
+# Export a full instance archive
+hydro-cli export <id-or-name> backup.zip
 ```
 
-Флаги: `--json` для машиночитаемого вывода и `--data-dir <путь>` для работы
-с нестандартной папкой данных. Мирам, ресурспакам и модам нужна целевая
-сборка (`--instance`), иначе команда завершится ошибкой.
+Flags: `--json` for machine-readable JSON output (including errors on stderr), `--data-dir <path>` for a custom data root, `--name <value>`, and `--instance <id-or-name>`.
 
 ---
 
-## Запуск и разработка
+## Development
 
-### Требования
+### Prerequisites
 
 - [Node.js](https://nodejs.org/) 20+
-- [Rust](https://www.rust-lang.org/) (актуальная stable-версия)
-- Системные зависимости для [Tauri v2](https://v2.tauri.app/start/prerequisites/):
-  - Windows: WebView2 (установщик ставит его сам, если его нет) и MSVC Build Tools.
-  - Linux: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf` и GTK-зависимости Tauri.
-  - macOS: Xcode Command Line Tools.
+- [Rust](https://www.rust-lang.org/) (latest stable)
+- System dependencies for [Tauri v2](https://v2.tauri.app/start/prerequisites/):
+  - Windows: WebView2 and MSVC Build Tools
+  - Linux: `libwebkit2gtk-4.1-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `patchelf`
+  - macOS: Xcode Command Line Tools
 
-### Установка и запуск в dev-режиме
+### Run in Dev Mode
 
 ```sh
 npm install
 npm run tauri dev
 ```
 
-### Проверка и сборка
+### Checks & Release Build
 
 ```sh
-# Проверка TypeScript, сборка и тесты фронтенда (те же шаги, что в CI)
+# Frontend type check, production build, and unit tests
 npx tsc -b
 npm run build
 npx vitest run
 
-# Проверка и тесты Rust-бэкенда (те же шаги, что в CI)
+# Backend formatting, lint, and unit tests
 cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
-cargo check --manifest-path src-tauri/Cargo.toml --all-targets
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 
-# Сборка установщика / релизного бинарника
+# Package installer / release binary
 npm run tauri build
 ```
 
 ---
 
-## Релизы
+## Releases
 
-Релизы собираются автоматически: пуш тега `v*` запускает workflow
-[`.github/workflows/release.yml`](.github/workflows/release.yml), который собирает:
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml), building:
 
-- Windows x64: портативный `.exe`, установщики NSIS и MSI;
-- Linux x86_64: `.deb` и `.AppImage`;
-- macOS: universal `.dmg` для Apple Silicon и Intel.
+- **Windows x64**: portable `.exe`, NSIS setup, and MSI installers
+- **Linux x86_64**: `.deb` and `.AppImage`
+- **macOS**: universal `.dmg` (Apple Silicon & Intel)
 
-К релизу прикладывается `SHA256SUMS.txt` с контрольными суммами всех файлов.
-Список изменений — в [CHANGELOG.md](CHANGELOG.md).
+Releases include `SHA256SUMS.txt` checksums. See [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ---
 
-## Лицензия и правила использования
+## License & Third-Party Notices
 
-Проект распространяется под лицензией
-**[GNU General Public License v3.0 only](LICENSE)**.
+HydroLauncher is licensed under **[GNU General Public License v3.0 only](LICENSE)**.
 
-### Что можно
-- Бесплатно скачивать, запускать и использовать лаунчер в личных или
-  коммерческих целях.
-- Изучать исходный код, изменять его и делать форки.
-- Распространять оригинальную или изменённую версию — при условии, что она
-  остаётся под GPL-3.0: сохраняются текст лицензии и уведомления об авторстве,
-  а получатели могут получить исходный код.
-
-### Что нельзя / ограничения
-- **Закрытые производные:** распространять изменённую версию на условиях,
-  несовместимых с GPL-3.0 (в том числе как проприетарный продукт), нельзя.
-- **Без гарантий:** программное обеспечение предоставляется «как есть» (`AS IS`),
-  авторы не несут ответственности за возможные сбои или потерю данных.
-- **Сторонние сервисы и бренды:** HydroLauncher не является официальным продуктом
-  Mojang Studios или Microsoft и не аффилирован с ними. Для игры и загрузки
-  ресурсов соблюдайте правила соответствующих платформ (Minecraft EULA, Modrinth,
-  Adoptium, Horizon).
-
-### Сторонние материалы
-Иллюстрации оформления сборок взяты из проекта Modrinth и распространяются под
-GPL-3.0. Логотипы и другие элементы брендинга Modrinth в оформлении не
-используются; название упоминается только как источник иллюстраций и каталога
-модов. Подробности и тексты лицензий — в
-[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) и `public/instance-icons/`.
+- **Permitted**: free personal or commercial use, source inspection, modification, and redistribution under the same GPL-3.0 terms with source access preserved.
+- **Restrictions**: modified versions cannot be relicensed as proprietary or incompatible licenses. Software is provided "AS IS" without warranty.
+- **Trademarks & Services**: HydroLauncher is not affiliated with Mojang Studios or Microsoft. Use complies with respective platform terms (Minecraft EULA, Modrinth, Adoptium, Horizon).
+- **Instance Artwork**: icons in `public/instance-icons/` come from Modrinth (GPL-3.0). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and `public/instance-icons/LICENSE`.

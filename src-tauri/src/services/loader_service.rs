@@ -17,8 +17,6 @@ use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 use tokio::process::Command;
 
-/// Установщик Forge/NeoForge не должен висеть вечно: по истечении срока
-/// процесс прерывается, чтобы запуск не застрял в «подготовке».
 const INSTALLER_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Deserialize)]
@@ -296,7 +294,6 @@ async fn install_fabric_or_quilt(
             .await?
             .error_for_status()?;
         let bytes = resp.bytes().await?;
-        // Разбираем до записи и пишем атомарно через временный файл.
         let parsed: LoaderProfileJson = serde_json::from_slice(&bytes)?;
         if let Some(parent) = profile_path.parent() {
             tokio::fs::create_dir_all(parent).await?;
@@ -536,8 +533,6 @@ async fn resolve_forge_coordinates(
     Ok((primary, format!("{mc_ver}-forge-{trimmed}")))
 }
 
-/// Читает профиль загрузчика, если он есть и корректен. Битый файл от
-/// оборванной установки считается отсутствующим.
 async fn read_loader_profile(path: &Path) -> Option<LoaderProfileJson> {
     let bytes = tokio::fs::read(path).await.ok()?;
     serde_json::from_slice(&bytes).ok()
@@ -561,9 +556,7 @@ fn loader_profile_complete(paths: &AppPaths, data_dir: &Path, profile: &LoaderPr
         })
 }
 
-/// Готовит профиль Forge/NeoForge ровно один раз на версию. Замок не даёт
-/// двум сборкам одновременно запускать один установщик в общие папки, а
-/// битый профиль от прошлого сбоя удаляется и создаётся заново.
+// Serialized by a version lock so concurrent prepares don't run the installer into the same dir.
 #[allow(clippy::too_many_arguments)]
 async fn ensure_loader_profile(
     app: &AppHandle,
@@ -686,8 +679,6 @@ async fn run_installer(
         String::from_utf8_lossy(&buf).into_owned()
     });
 
-    // Периодически проверяем отмену/паузу и таймаут, чтобы установщик не
-    // зависал на 15 минут без реакции на кнопку отмены.
     let deadline = tokio::time::Instant::now() + INSTALLER_TIMEOUT;
     let status = loop {
         crate::services::jobs::checkpoint().await?;
@@ -733,8 +724,7 @@ fn library_group_artifact(coords: &str) -> Option<(&str, &str)> {
 
 fn merge_loader_profile(details: &mut VersionDetails, profile: LoaderProfileJson) {
     details.main_class = profile.main_class;
-    // Библиотеки загрузчика идут первыми в classpath и заменяют дубликаты
-    // по `group:artifact`, чтобы ASM/Mixin не конфликтовали.
+    // Loader libraries must precede vanilla duplicates (matched by `group:artifact`) so ASM/Mixin versions win.
     let loader_keys: std::collections::HashSet<(String, String)> = profile
         .libraries
         .iter()

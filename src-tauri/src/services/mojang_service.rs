@@ -61,7 +61,7 @@ impl MojangService {
                 Ok(manifest)
             }
             Err(err) => {
-                // В офлайне отдаём устаревший кэш, если он есть и валиден.
+                // Fall back to cached manifest when offline.
                 if let Ok(bytes) = tokio::fs::read(&cache_file).await {
                     if let Ok(manifest) = serde_json::from_slice::<VersionManifest>(&bytes) {
                         return Ok(manifest);
@@ -130,12 +130,10 @@ fn emit_progress(ctx: &InstallContext, stage: &str, message: &str, current: u64,
             percent,
         },
     );
-    // Если подготовка идёт внутри задачи очереди, обновляем и её прогресс.
     crate::services::jobs::progress(percent, message);
 }
 
-/// Маркер полной установки: без него оборванная загрузка считалась бы
-/// готовой и игра запускалась бы без библиотек или ассетов.
+// Written only after all version files finish so interrupted installs don't look complete.
 const INSTALL_MARKER: &str = ".hydro-complete";
 
 pub async fn is_version_installed(paths: &AppPaths, data_dir: &Path, version_id: &str) -> bool {
@@ -169,9 +167,6 @@ pub async fn install_version_files(
     Ok(())
 }
 
-/// Ставит файлы версии один раз, даже если её одновременно готовят несколько
-/// сборок. Замок версии защищает общие папки библиотек и ассетов, а повторная
-/// проверка после замка не заставляет качать всё второй раз.
 pub async fn ensure_version_files(ctx: &InstallContext, details: &VersionDetails) -> AppResult<()> {
     let key = format!(
         "version-install:{}",
@@ -184,7 +179,6 @@ pub async fn ensure_version_files(ctx: &InstallContext, details: &VersionDetails
     install_version_files(ctx, details).await
 }
 
-/// Собирает результаты параллельных загрузок в одном потоке без потери `CURRENT_JOB`.
 fn summarize_download_outcomes(outcomes: Vec<AppResult<()>>) -> AppResult<()> {
     let mut failed = 0usize;
     let mut first_error: Option<String> = None;
@@ -323,9 +317,6 @@ fn artifact_path(coords: &str, artifact: &DownloadArtifact) -> String {
     maven_artifact_path(coords)
 }
 
-/// Классификатор нативов из карты `natives` самой библиотеки: в старых
-/// манифестах там встречается `${arch}` (32/64), и без подстановки игра
-/// получала не тот бинарник.
 fn native_classifier_for(lib: &Library) -> Option<String> {
     let template = lib
         .natives
@@ -417,8 +408,6 @@ async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> A
     Ok(())
 }
 
-/// Преобразует Maven-координаты `"group:artifact:version[:classifier][@ext]"`
-/// в безопасный относительный путь.
 pub fn maven_artifact_path(coords: &str) -> String {
     let (base_coords, ext) = match coords.split_once('@') {
         Some((head, ext)) if !ext.trim().is_empty() => (head, ext.trim()),
@@ -454,8 +443,6 @@ async fn download_natives(ctx: &InstallContext, details: &VersionDetails) -> App
         let maven_path = artifact_path(&lib.name, natives_artifact);
         let jar_path = ctx.paths.libraries_dir(&ctx.data_dir).join(&maven_path);
 
-        // Скачиваем или сверяем всегда: лежащий в кэше jar мог быть обрезан
-        // или подменён, а распаковка идёт прямо в игру.
         download_file(
             &client,
             &natives_artifact.url,
@@ -574,8 +561,6 @@ pub fn collect_classpath(details: &VersionDetails, libs_dir: &Path, client_jar: 
     entries.join(separator)
 }
 
-/// Данные игрока для командной строки. Офлайн-профиль передаёт `legacy` и
-/// нулевой токен, Microsoft-аккаунт — настоящий токен и тип `msa`.
 #[derive(Debug, Clone)]
 pub struct LaunchSession {
     pub username: String,
@@ -586,7 +571,6 @@ pub struct LaunchSession {
 }
 
 impl LaunchSession {
-    /// Офлайн-профиль: серверы всё равно не пустят без проверки сессии.
     pub fn offline(username: &str, uuid: &str) -> Self {
         Self {
             username: username.to_string(),
@@ -597,10 +581,10 @@ impl LaunchSession {
         }
     }
 
-    /// Microsoft-профиль: UUID Mojang приходит без дефисов, его и передаём.
     pub fn microsoft(username: &str, uuid: &str, access_token: &str, xuid: Option<&str>) -> Self {
         Self {
             username: username.to_string(),
+            // Mojang expects dashless UUIDs in launch arguments.
             uuid: uuid.replace('-', ""),
             access_token: access_token.to_string(),
             xuid: xuid.unwrap_or("0").to_string(),
@@ -649,9 +633,7 @@ pub fn compute_launch_args(
         "-Dfile.encoding=UTF-8".to_string(),
     ];
 
-    // Манифест сам задаёт classpath и путь к нативам в JVM-аргументах, поэтому
-    // добавляем свои только при их отсутствии: два `-cp` в одной команде
-    // бессмысленны, а последний молча затирает первый.
+    // Only add -cp / -Djava.library.path if the manifest didn't provide them.
     let manifest_jvm = active_jvm_values(details);
     let has_library_path = manifest_jvm.iter().any(|value| {
         value
@@ -761,8 +743,7 @@ pub fn compute_launch_args(
             }
         }
     } else if let Some(legacy) = &details.minecraft_arguments {
-        // Сначала делим строку на аргументы, потом подставляем значения:
-        // путь с пробелами остаётся одним аргументом.
+        // Split before placeholder substitution so spaced paths stay a single argument.
         for token in split_quoted_args(legacy) {
             args.push(replace_legacy_placeholders(
                 &token,
@@ -780,7 +761,6 @@ pub fn compute_launch_args(
     args
 }
 
-/// Значения JVM-аргументов, которые действительно попадут в командную строку.
 fn active_jvm_values(details: &VersionDetails) -> Vec<String> {
     let mut values = Vec::new();
     let Some(launch_args) = &details.arguments else {
@@ -807,8 +787,6 @@ fn active_jvm_values(details: &VersionDetails) -> Vec<String> {
     values
 }
 
-/// Делит строку аргументов как оболочка: пробелы внутри кавычек не разделяют
-/// аргументы, сами кавычки в результат не попадают.
 fn split_quoted_args(input: &str) -> Vec<String> {
     let mut result = Vec::new();
     let mut current = String::new();

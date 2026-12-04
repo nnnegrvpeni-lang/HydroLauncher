@@ -1,14 +1,4 @@
-/**
- * Разбор и сборка строк аргументов JVM и игры.
- *
- * Настройки хранят аргументы по отдельности, а в интерфейсе они вводятся
- * одной строкой. Наивный split по пробелам ломает пути с пробелами и
- * кавычки, поэтому строка разбирается с учётом кавычек.
- */
-
-/** Разбирает строку на аргументы. Кавычки убираются, пробелы внутри них
- *  сохраняются. Обратная косая черта экранирует `"` и `\` только внутри
- *  двойных кавычек: в путях Windows она остаётся разделителем. */
+// Backslash only escapes `"` and `\` inside double quotes so Windows paths stay intact.
 export function splitArgs(input: string): string[] {
   const args: string[] = [];
   let current = '';
@@ -63,7 +53,6 @@ export function splitArgs(input: string): string[] {
     started = true;
   }
 
-  // Незакрытая кавычка не должна терять остаток строки.
   if (started) args.push(current);
   return args;
 }
@@ -73,7 +62,6 @@ function quoteArg(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
-/** Собирает аргументы в строку, добавляя кавычки только там, где это нужно. */
 export function formatArgs(args: readonly string[]): string {
   return args.map(quoteArg).join(' ');
 }

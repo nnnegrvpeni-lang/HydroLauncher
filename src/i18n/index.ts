@@ -14,7 +14,6 @@ function currentLanguage(): Language {
   return useSettingsStore.getState().settings?.language === 'en' ? 'en' : 'ru';
 }
 
-/** Перевод без хука — для сторов и обработчиков вне React. */
 export function translate(text: string, params?: TranslateParams): string {
   return interpolate(translateIn(currentLanguage(), text), params);
 }

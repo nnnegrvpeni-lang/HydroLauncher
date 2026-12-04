@@ -4,14 +4,11 @@ import { cn } from '../utils/cn';
 
 interface CuboidProps {
   texture: string;
-  /** Левый верхний угол развёртки детали в текстуре. */
   u: number;
   v: number;
-  /** Ширина, высота и глубина детали в «пикселях» текстуры. */
   w: number;
   h: number;
   d: number;
-  /** Смещение центра детали от центра модели. */
   x: number;
   y: number;
   scale: number;
@@ -26,17 +23,11 @@ interface FaceSpec {
   transform: string;
 }
 
-/**
- * Один параллелепипед модели. Шесть граней собираются из развёртки скина:
- * у каждой своя область текстуры и свой поворот в 3D. Развёртка Minecraft
- * нарисована «как видно снаружи», поэтому отражения не нужны.
- */
 function Cuboid({ texture, u, v, w, h, d, x, y, scale }: CuboidProps) {
   const px = (value: number) => `${value * scale}px`;
   const half = (value: number) => `${(value * scale) / 2}px`;
 
   const faces: FaceSpec[] = [
-    // Перед: развёртка сразу под верхней гранью.
     { key: 'front', u: u + d, v: v + d, width: w, height: h, transform: `translateZ(${half(d)})` },
     {
       key: 'back',
@@ -117,17 +108,11 @@ function Cuboid({ texture, u, v, w, h, d, x, y, scale }: CuboidProps) {
 interface SkinModel3DProps {
   texture: string | null;
   variant: 'classic' | 'slim';
-  /** Размер одного «пикселя» текстуры в экранных пикселях. */
   scale?: number;
   className?: string;
   onFail?: () => void;
 }
 
-/**
- * Объёмная модель игрока из той же текстуры 64×64. Собрана из CSS-3D граней:
- * без WebGL и three.js, поэтому не тянет бандл и остаётся резкой.
- * Модель вращается мышью, двойной клик возвращает исходный ракурс.
- */
 export function SkinModel3D({
   texture,
   variant,
@@ -141,8 +126,7 @@ export function SkinModel3D({
   const [legacy, setLegacy] = useState(false);
   const dragRef = useRef<{ px: number; py: number; rx: number; ry: number } | null>(null);
 
-  // Заодно узнаём формат текстуры: у старых 64×32 нет отдельных левых
-  // конечностей, их берут зеркально от правых.
+  // Legacy 64x32 skins mirror the right limbs onto the left.
   useEffect(() => {
     setLegacy(false);
     if (!texture) return;
@@ -189,11 +173,8 @@ export function SkinModel3D({
 
   const slim = variant === 'slim';
   const armWidth = slim ? 3 : 4;
-  // Половина корпуса (4) плюс половина руки: руки висят вплотную к телу.
   const armOffset = 4 + armWidth / 2;
 
-  // Развёртка 1.8+: голова, корпус, правая и левая рука, правая и левая нога.
-  // У 64×32 левые конечности совпадают с правыми.
   const parts = [
     { id: 'head', u: 0, v: 0, w: 8, h: 8, d: 8, x: 0, y: -12 },
     { id: 'body', u: 16, v: 16, w: 8, h: 12, d: 4, x: 0, y: -2 },
@@ -233,7 +214,6 @@ export function SkinModel3D({
         )}
         style={{ perspective: '1000px', touchAction: 'none' }}
       >
-        {/* Мягкая тень под ногами, чтобы модель не «висела» в воздухе. */}
         <div
           aria-hidden
           className="pointer-events-none absolute bottom-[16%] left-1/2 h-6 w-[46%] -translate-x-1/2 rounded-[50%] bg-black/35 blur-md"

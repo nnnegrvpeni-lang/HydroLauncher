@@ -10,7 +10,6 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// Единый User-Agent со реальной версией приложения (без хардкода номера).
 pub const USER_AGENT: &str = concat!("HydroLauncher/", env!("CARGO_PKG_VERSION"));
 
 const MAX_ATTEMPTS: u32 = 3;
@@ -19,7 +18,6 @@ const READ_TIMEOUT: Duration = Duration::from_secs(60);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(60 * 30);
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// HTTP-клиент с таймаутами и общим User-Agent.
 pub fn build_client() -> AppResult<Client> {
     Ok(Client::builder()
         .user_agent(USER_AGENT)
@@ -37,7 +35,6 @@ fn is_retryable_status(status: StatusCode) -> bool {
     status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()
 }
 
-/// Ошибка, которую имеет смысл повторить: обрыв, таймаут, 429 или 5xx.
 fn is_retryable_error(err: &reqwest::Error) -> bool {
     err.is_timeout() || err.is_connect() || err.is_request() || err.is_body()
 }
@@ -61,7 +58,6 @@ async fn wait_before_retry(response: &Response, attempt: u32) {
     tokio::time::sleep(delay).await;
 }
 
-/// GET с ретраями: 429/5xx и сетевые обрывы повторяются до `MAX_ATTEMPTS` раз.
 pub async fn get_with_retry(client: &Client, url: &str) -> AppResult<Response> {
     let mut attempt = 0;
     loop {
@@ -105,7 +101,7 @@ pub async fn get_with_retry(client: &Client, url: &str) -> AppResult<Response> {
     }
 }
 
-/// Простой TTL-кэш ответов GitHub API, чтобы не упираться в лимит 60 запросов/час.
+// 10-minute TTL cache to avoid hitting GitHub's 60 req/hr unauthenticated limit.
 fn response_cache() -> &'static Mutex<HashMap<String, (Instant, String)>> {
     static CACHE: OnceLock<Mutex<HashMap<String, (Instant, String)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
@@ -135,7 +131,6 @@ where
     Ok(response.json::<T>().await?)
 }
 
-/// Как `get_json`, но с кэшем на 10 минут (для rate-limited GitHub API).
 pub async fn get_json_cached<T>(client: &Client, url: &str) -> AppResult<T>
 where
     T: serde::de::DeserializeOwned,
@@ -151,8 +146,7 @@ where
     Ok(serde_json::from_str::<T>(&body)?)
 }
 
-/// Уникальное имя временного файла: один и тот же ассет или библиотеку могут
-/// качать параллельно несколько сборок, и общий `.tmp` они бы затёрли.
+// Unique per-download temp name so parallel prepares don't clobber shared assets/libraries.
 pub(crate) fn temp_path_for(dest: &Path) -> PathBuf {
     let mut name = dest
         .file_name()
@@ -175,8 +169,6 @@ pub async fn download_file(
     download_file_impl(client, url, dest, expected_sha1, false).await
 }
 
-/// Скачивает файл заново, не доверяя уже лежащей на диске копии (для архивов и
-/// обновлений без известного SHA-1).
 pub async fn download_file_fresh(client: &Client, url: &str, dest: &Path) -> AppResult<()> {
     download_file_impl(client, url, dest, None, true).await
 }
@@ -230,9 +222,6 @@ async fn download_file_impl(
     place_downloaded_file(&tmp_path, dest, expected_sha1, force_redownload).await
 }
 
-/// Переносит проверенный файл на место. Параллельная загрузка того же файла
-/// могла закончиться раньше — тогда её копия уже подходит, и перезаписывать
-/// её не нужно.
 async fn place_downloaded_file(
     tmp: &Path,
     dest: &Path,
@@ -247,7 +236,7 @@ async fn place_downloaded_file(
     match tokio::fs::rename(tmp, dest).await {
         Ok(()) => Ok(()),
         Err(err) => {
-            // Windows не заменяет существующий файл при rename.
+            // Windows rename doesn't replace an existing destination file.
             if !force_overwrite && verify_sha1(dest, expected_sha1).await.unwrap_or(false) {
                 let _ = tokio::fs::remove_file(tmp).await;
                 return Ok(());
@@ -277,8 +266,6 @@ async fn download_to(client: &Client, url: &str, tmp_path: &Path) -> AppResult<(
     let mut file = tokio::fs::File::create(tmp_path).await?;
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
-        // Отмена и пауза проверяются до записи следующего блока: временный
-        // файл остаётся целым, а вызывающий код удаляет его при ошибке.
         crate::services::jobs::checkpoint().await?;
         let chunk = chunk?;
         file.write_all(&chunk).await?;
@@ -287,8 +274,6 @@ async fn download_to(client: &Client, url: &str, tmp_path: &Path) -> AppResult<(
     Ok(())
 }
 
-/// Скачивает файл в память с контролем размера. Нужен для небольших
-/// архивов (`.mrpack`), которые разбираются без промежуточного файла.
 pub async fn download_bytes(client: &Client, url: &str, max_bytes: u64) -> AppResult<Vec<u8>> {
     let response = get_with_retry(client, url).await?;
     let mut stream = response.bytes_stream();
@@ -322,7 +307,6 @@ pub async fn verify_sha1(path: &Path, expected_sha1: Option<&str>) -> AppResult<
     Ok(actual.eq_ignore_ascii_case(expected))
 }
 
-/// Потоковый SHA-1: файл читается блоками, а не целиком в память.
 pub async fn hash_file_sha1(path: &Path) -> AppResult<String> {
     let mut hasher = Sha1::new();
     hash_file_streaming(path, &mut hasher).await?;

@@ -4,7 +4,6 @@ import { translate } from '../i18n';
 import { useInstancesStore } from '../stores/instancesStore';
 import { notifySystem } from '../utils/systemNotify';
 
-/** Системные уведомления о завершении игры и краше. */
 export function useGameNotifications() {
   useEffect(() => {
     let disposed = false;

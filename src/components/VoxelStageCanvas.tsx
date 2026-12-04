@@ -127,8 +127,6 @@ const isRoundedCell = (dx: number, dy: number, radius: number) =>
   Math.max(Math.abs(dx), Math.abs(dy)) <= radius &&
   !(Math.abs(dx) === radius && Math.abs(dy) === radius);
 
-// Парящий остров: каменная вершина, ступенчатый пояс, травяная шапка,
-// небольшой холм с акцентным вокселем и каменный валун.
 function buildIsland(): VoxelSpec[] {
   const voxels: VoxelSpec[] = [];
   const add = (dx: number, dy: number, gz: number, kind: VoxelKind) => {
@@ -150,7 +148,7 @@ function buildIsland(): VoxelSpec[] {
   for (let dy = -2; dy <= 2; dy += 1) {
     for (let dx = -2; dx <= 2; dx += 1) {
       if (!isRoundedCell(dx, dy, 2)) continue;
-      // Эрозия на дальней кромке: виден каменный уступ под травой.
+      // Leave a rocky notch on the back edge.
       if (dx === 0 && dy === -2) continue;
       add(dx, dy, 2, 'main');
     }
@@ -175,7 +173,6 @@ const FLOATING_VOXELS: FloatingVoxel[] = [
   { dx: 0.4, dy: -4.2, dz: 2.4, kind: 'stone', scale: 0.66, amp: 2.2, phase: 1.3, speed: 0.8 },
 ];
 
-// Пылинки двигаются CSS-анимацией: в кадре нет ни одной JS-операции.
 const DUST = Array.from({ length: 10 }, (_, i) => ({
   x: ((i * 37 + 13) % 88) + 6,
   y: ((i * 53 + 27) % 74) + 14,
@@ -237,8 +234,7 @@ function faceBounds(points: Pt[]) {
   };
 }
 
-// Грани чуть перекрывают друг друга, иначе на стыках просвечивает фон
-// тонкой пунктирной линией.
+// Slight overlap avoids hairline seam artifacts between adjacent faces.
 function expandPolygon(points: Pt[], amount: number): Pt[] {
   let cx = 0;
   let cy = 0;
@@ -292,7 +288,6 @@ const lerpPt = (from: Pt, to: Pt, t: number): Pt => [
   from[1] + (to[1] - from[1]) * t,
 ];
 
-// Верхняя полоса грани (травяной «свисающий» край на боковых гранях).
 function topBand(quad: Pt[], t: number): Pt[] {
   const [a, b, c, d] = quad;
   return [a, b, lerpPt(b, c, t), lerpPt(a, d, t)];
@@ -365,7 +360,6 @@ function paintBlock(ctx: CanvasRenderingContext2D, opts: BlockPaintOptions) {
   if (opts.showTop) {
     fillFace(ctx, topQuad, topColor);
 
-    // Мягкий блик по задним рёбрам верхней грани.
     ctx.beginPath();
     ctx.moveTo(sx - hw + 0.5, sy);
     ctx.lineTo(sx, sy - hh + 0.5);
@@ -405,7 +399,6 @@ function paintBlock(ctx: CanvasRenderingContext2D, opts: BlockPaintOptions) {
     sideShade(ctx, rightQuad, isLight ? 0.025 : 0.05);
   }
 
-  // Ребро между боковыми гранями добавляет объём без «сетки».
   if (opts.showLeft && opts.showRight) {
     strokeSegment(
       ctx,
@@ -496,9 +489,7 @@ function bakeIsland(
       occupiedCells.has(`${v.gx},${v.gy + 1},${v.gz + 1}`) ||
       occupiedCells.has(`${v.gx - 1},${v.gy},${v.gz + 1}`) ||
       occupiedCells.has(`${v.gx},${v.gy - 1},${v.gz + 1}`);
-    // Все блоки одного уровня одного типа — одного тона: глубину держат только
-    // грани, травяной пояс и лёгкое затемнение под нависаниями. Разнобой
-    // яркостей между соседними кубами читался как кривые тени.
+    // Keep blocks on the same layer uniform in brightness; only overhangs cast shade.
     const shade = clamp(0.994 + v.gz * 0.004 - (overhung ? 0.012 : 0), 0.97, 1.01);
 
     paintBlock(ctx, {
@@ -605,7 +596,6 @@ export function VoxelStageCanvas({
     let lastKey = '';
     let timer = 0;
 
-    // Пересобираем сцену только при смене палитры, темы, масштаба или dpr.
     const bake = (scale: number, dpr: number, isLight: boolean) => {
       const geo = bakeIsland(islandCanvas, scale, dpr, isLight, palette);
       if (!geo) return false;
@@ -633,8 +623,7 @@ export function VoxelStageCanvas({
       const h = stage.clientHeight;
       if (w < 40 || h < 40) return;
 
-      // Запекаем с двукратным запасом: движение на доли пикселя остаётся
-      // плавным, без «прыжков» nearest-neighbor.
+      // Bake at 2x so subpixel parallax doesn't snap with nearest-neighbor.
       const dpr = Math.min((window.devicePixelRatio || 1) * 2, 3);
       const scale = Math.round(clamp(Math.min(w / 1180, h / 680), 0.72, 1.16) * 40) / 40;
       const isLight = document.documentElement.dataset.theme === 'light';
@@ -690,7 +679,6 @@ export function VoxelStageCanvas({
     const mo = new MutationObserver(schedule);
     mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
-    // Параллакс: только CSS-переменные, без перерисовки канваса.
     const onMove = (event: PointerEvent) => {
       const nx = (event.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
       const ny = (event.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;

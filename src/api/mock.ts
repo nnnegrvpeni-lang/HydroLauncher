@@ -1,10 +1,3 @@
-/**
- * Dev-моки Tauri-команд. Активны только когда приложение открыто в обычном
- * браузере (нет __TAURI_INTERNALS__) и это dev-сборка.
- *
- * Нужны исключительно для разработки визуала без перезапуска Rust-сборки.
- */
-
 import type {
   AccountsStore,
   AppSettings,
@@ -22,7 +15,6 @@ import type {
 
 const now = () => new Date().toISOString();
 
-/** `?theme=light` или `?theme=night` в dev-режиме — быстрая проверка тем. */
 function initialTheme(): AppSettings['theme'] {
   if (typeof window === 'undefined') return 'dark';
   const param = new URLSearchParams(window.location.search).get('theme');
@@ -31,7 +23,6 @@ function initialTheme(): AppSettings['theme'] {
 }
 
 function offlineUuid(name: string): string {
-  // Упрощённая заглушка — в реальном бэкенде MD5-стандарт.
   const hash = Array.from(name)
     .reduce((acc, ch) => (acc * 33 + ch.charCodeAt(0)) >>> 0, 7)
     .toString(16)
@@ -45,7 +36,6 @@ interface MockPart {
   w: number;
   h: number;
   d: number;
-  /** Цвета граней: верх, низ, бока, перед, зад. */
   top: string;
   bottom: string;
   side: string;
@@ -53,10 +43,6 @@ interface MockPart {
   back: string;
 }
 
-/**
- * Раскладывает деталь по развёртке Minecraft 64×64: верх, низ, бока,
- * перед и зад получают свои прямоугольники в текстуре.
- */
 function paintMockPart(ctx: CanvasRenderingContext2D, part: MockPart) {
   const { u, v, w, h, d } = part;
   const rect = (x: number, y: number, rw: number, rh: number, color: string) => {
@@ -72,10 +58,6 @@ function paintMockPart(ctx: CanvasRenderingContext2D, part: MockPart) {
   rect(u + d + w + d, v + d, w, h, part.back);
 }
 
-/**
- * Текстура-заглушка для dev-режима: обычный скин 64×64, нарисованный в canvas.
- * Нужен, чтобы 3D-превью в браузере показывало объёмную фигуру, а не заливку.
- */
 function mockSkinTexture(): string | null {
   if (typeof document === 'undefined') return null;
   const canvas = document.createElement('canvas');
@@ -104,7 +86,6 @@ function mockSkinTexture(): string | null {
 
   parts.forEach((part) => paintMockPart(ctx, part));
 
-  // Лицо: глаза и рот, чтобы на превью читалось направление взгляда.
   ctx.fillStyle = '#f4f4f0';
   ctx.fillRect(9, 10, 2, 2);
   ctx.fillRect(13, 10, 2, 2);
@@ -114,7 +95,6 @@ function mockSkinTexture(): string | null {
   ctx.fillStyle = '#8f6b52';
   ctx.fillRect(11, 13, 2, 1);
 
-  // Рукава заканчиваются кожей, иначе руки сливаются с корпусом.
   ctx.fillStyle = skin;
   ctx.fillRect(44, 28, 4, 4);
   ctx.fillRect(36, 60, 4, 4);
@@ -897,7 +877,6 @@ export async function mockInvoke<T>(
         issues: 'https://example.invalid/issues',
       } as T;
 
-    // Быстрый запуск и скриншоты сборки
     case 'get_instance_quick_play': {
       const id = String(args?.instanceId ?? 'inst-1');
       return {
@@ -1023,7 +1002,6 @@ export async function mockInvoke<T>(
     case 'open_screenshot_file':
       return undefined as T;
 
-    // Horizon: релизы движка
     case 'list_horizon_releases':
       return [
         { tagName: 'nightly', name: 'Nightly', publishedAt: now() },
@@ -1041,7 +1019,6 @@ export async function mockInvoke<T>(
     case 'cleanup_horizon_cache':
       return { removedTags: [], freedBytes: 0 } as T;
 
-    // Модлоадеры и обновления модов
     case 'get_loader_versions':
       return [
         (args?.loader as string) === 'forge' ? '47.2.0' : '0.16.9',
@@ -1068,7 +1045,6 @@ export async function mockInvoke<T>(
       ) as T;
     }
 
-    // Модпаки: в моке создаём локальную сборку без скачивания
     case 'install_modrinth_modpack':
     case 'import_mrpack_file': {
       const customName =

@@ -1,18 +1,18 @@
-# Зависимости
+# Dependencies
 node_modules/
 
-# Сборка
+# Build output
 dist/
 target/
 src-tauri/target/
 src-tauri/gen/
 *.tsbuildinfo
 
-# Логи и мусор
+# Logs and OS files
 *.log
 *.tmp
 .DS_Store
 Thumbs.db
 
-# Локальные данные и подготовленные ресурсы Horizon
+# Local Horizon cache
 .local/

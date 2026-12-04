@@ -15,7 +15,6 @@ use tauri::State;
 pub struct DropImportResult {
     pub kind: DropKind,
     pub instance_id: String,
-    /// Имя мира, файла или папки — интерфейс показывает его в уведомлении.
     pub name: String,
 }
 
@@ -25,8 +24,6 @@ pub async fn get_storage_report(state: State<'_, AppState>) -> Result<StorageRep
     storage_service::report(&paths, &data_dir).await
 }
 
-/// Очистка кэша и логов. Пока игра запущена, файлы могут быть заняты, поэтому
-/// операция отклоняется целиком.
 #[tauri::command]
 pub async fn cleanup_storage(
     state: State<'_, AppState>,
@@ -44,7 +41,6 @@ pub async fn cleanup_storage(
     storage_service::cleanup(&paths, &data_dir, kind).await
 }
 
-/// Определяет тип перетащенных объектов по содержимому, а не по расширению.
 #[tauri::command]
 pub async fn inspect_drop_paths(paths: Vec<String>) -> Result<Vec<DropItem>, AppError> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
@@ -53,7 +49,6 @@ pub async fn inspect_drop_paths(paths: Vec<String>) -> Result<Vec<DropItem>, App
         .map_err(|err| AppError::Process(format!("Ошибка проверки файлов: {err}")))
 }
 
-/// Импорт папки сборки: экспорт HydroLauncher или Prism/MultiMC.
 #[tauri::command]
 pub async fn import_drop_instance(
     app: tauri::AppHandle,
@@ -82,7 +77,6 @@ pub async fn import_drop_instance(
         .await
 }
 
-/// Импорт мира, ресурспака или мода в существующую сборку.
 #[tauri::command]
 pub async fn import_drop_content(
     app: tauri::AppHandle,

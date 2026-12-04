@@ -12,11 +12,6 @@ interface AppErrorBoundaryState {
   copied: boolean;
 }
 
-/**
- * Страховка на случай ошибки рендера: вместо пустого окна пользователь
- * видит понятное сообщение, может перезапустить интерфейс или скопировать
- * текст ошибки для отчёта. Данные сборок при этом не затрагиваются.
- */
 export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorBoundaryState> {
   state: AppErrorBoundaryState = { error: null, copied: false };
 
@@ -47,7 +42,6 @@ export class AppErrorBoundary extends Component<AppErrorBoundaryProps, AppErrorB
         this.resetCopiedTimer = null;
       }, 1600);
     } catch {
-      // Буфер обмена может быть недоступен — текст ошибки всё равно на экране.
     }
   };
 

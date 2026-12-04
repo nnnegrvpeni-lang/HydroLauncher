@@ -1,11 +1,3 @@
-/**
- * Каталог оформления сборок: фон + предмет.
- *
- * Картинки предметов — иллюстрации Modrinth из `public/instance-icons`
- * (GPL-3.0, см. THIRD_PARTY_NOTICES.md). Фоны — обычные CSS-градиенты,
- * поэтому в сборке хранятся только строковые ID, без файлов.
- */
-
 import type { CSSProperties } from 'react';
 
 export type InstanceSymbolCategory = 'loader' | 'modded' | 'vanilla';
@@ -41,13 +33,11 @@ export const INSTANCE_BACKGROUNDS: readonly InstanceBackgroundOption[] = [
 ];
 
 export const INSTANCE_SYMBOLS: readonly InstanceSymbolOption[] = [
-  // Модлоадеры
   { id: 'fabric', label: 'Fabric', category: 'loader' },
   { id: 'forge', label: 'Forge', category: 'loader' },
   { id: 'neoforge', label: 'NeoForge', category: 'loader' },
   { id: 'quilt', label: 'Quilt', category: 'loader' },
 
-  // Предметы из модов
   { id: 'poke_ball', label: 'Покебол', category: 'modded' },
   { id: 'orb', label: 'Сфера', category: 'modded' },
   { id: 'cooking_pot', label: 'Котелок', category: 'modded' },
@@ -70,7 +60,6 @@ export const INSTANCE_SYMBOLS: readonly InstanceSymbolOption[] = [
   { id: 'terminal', label: 'Терминал', category: 'modded' },
   { id: 'mr_pack', label: 'Модпак', category: 'modded' },
 
-  // Базовый мир
   { id: 'grass_block', label: 'Блок травы', category: 'vanilla' },
   { id: 'crafting_table', label: 'Верстак', category: 'vanilla' },
   { id: 'furnace', label: 'Печь', category: 'vanilla' },
@@ -102,7 +91,7 @@ export const DEFAULT_INSTANCE_BACKGROUND = 'purple';
 const BACKGROUND_BY_ID = new Map(INSTANCE_BACKGROUNDS.map((item) => [item.id, item]));
 const SYMBOL_BY_ID = new Map(INSTANCE_SYMBOLS.map((item) => [item.id, item]));
 
-/** Сочетания, которые Modrinth исключает из случайного выбора (сливаются по цвету). */
+// Low-contrast combinations excluded from random selection.
 const RANDOM_BLACKLIST = new Set([
   'purple|globe',
   'blue|globe',
@@ -133,11 +122,7 @@ export function instanceIconAsset(icon: string): string {
   return `${INSTANCE_ICON_BASE}/${symbolFileName(icon)}.png`;
 }
 
-/**
- * Имена файлов в `public/instance-icons` пришли из Modrinth: там дефисы,
- * а в id символов — подчёркивания. Исключение — `wrench.png`
- * (гаечный ключ Create), он не совпадает с id `create_wrench`.
- */
+// Asset filenames use hyphens; Modrinth's wrench asset doesn't match `create_wrench`.
 function symbolFileName(icon: string): string {
   if (icon === 'create_wrench') return 'wrench';
   return icon.replaceAll('_', '-');
@@ -173,11 +158,6 @@ function hash(input: string): number {
   return value >>> 0;
 }
 
-/**
- * Возвращает сохранённое оформление или детерминированную пару по seed.
- * Нужно для сборок, созданных до появления иконок: у каждой сразу есть
- * свой фон и предмет, но JSON остаётся без лишних полей.
- */
 export function resolveInstanceIcon(
   config: { icon?: string | null; background?: string | null } | null | undefined,
   seed: string,
@@ -194,7 +174,6 @@ export function resolveInstanceIcon(
   };
 }
 
-/** Случайная пара, как кнопка «Случайно» в Modrinth. */
 export function randomInstanceIcon(exclude?: Partial<InstanceIconConfig>): InstanceIconConfig {
   for (let attempt = 0; attempt < 64; attempt += 1) {
     const background =
