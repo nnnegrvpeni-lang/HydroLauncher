@@ -795,7 +795,7 @@ async fn save_auth_store(file: &Path, store: &AuthStore) -> AppResult<()> {
     {
         use std::os::unix::fs::PermissionsExt;
         let perms = std::fs::Permissions::from_mode(0o600);
-        let _ = tokio::fs::set_permissions(file, perms).await;
+        let _ = tokio::fs::set_permissions(file, perms.clone()).await;
         let backup = file.with_extension("json.bak");
         if tokio::fs::try_exists(&backup).await.unwrap_or(false) {
             let _ = tokio::fs::set_permissions(&backup, perms).await;
