@@ -1,33 +1,23 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum EngineKind {
+    #[default]
     Java,
     Horizon,
 }
 
-impl Default for EngineKind {
-    fn default() -> Self {
-        EngineKind::Java
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ModLoaderKind {
+    #[default]
     Vanilla,
     Fabric,
     Forge,
     #[serde(rename = "neoforge", alias = "neoForge")]
     NeoForge,
     Quilt,
-}
-
-impl Default for ModLoaderKind {
-    fn default() -> Self {
-        ModLoaderKind::Vanilla
-    }
 }
 
 fn default_true() -> bool {

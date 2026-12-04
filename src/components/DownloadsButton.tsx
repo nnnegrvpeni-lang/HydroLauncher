@@ -183,6 +183,10 @@ export function DownloadsButton() {
     };
   }, [open]);
 
+  useEffect(() => {
+    if (jobs.length === 0) setOpen(false);
+  }, [jobs.length]);
+
   if (jobs.length === 0) return null;
 
   const active = jobs.filter((job) => isJobActive(job.status)).length;

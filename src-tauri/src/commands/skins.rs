@@ -63,9 +63,13 @@ pub async fn remove_cape(
 /// читает и проверяет его бэкенд.
 #[tauri::command]
 pub async fn pick_skin_file() -> Result<Option<String>, AppError> {
-    Ok(rfd::FileDialog::new()
-        .set_title("Выбор скина")
-        .add_filter("PNG", &["png"])
-        .pick_file()
-        .map(|path| path.to_string_lossy().into_owned()))
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Выбор скина")
+            .add_filter("PNG", &["png"])
+            .pick_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога выбора скина: {err}")))?;
+    Ok(file.map(|path| path.to_string_lossy().into_owned()))
 }

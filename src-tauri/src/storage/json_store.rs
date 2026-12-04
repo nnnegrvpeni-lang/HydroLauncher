@@ -15,14 +15,25 @@ static FILE_LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn normalized(path: &Path) -> String {
-    // Windows не различает регистр в путях, поэтому и замок должен быть один.
-    path.to_string_lossy().to_lowercase()
+    // Windows не различает регистр и разделители путей — приводим ключ к единому виду.
+    path.to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_lowercase()
+}
+
+pub struct FileLockGuard {
+    _in_proc: OwnedMutexGuard<()>,
+    _os_file: Option<std::fs::File>,
 }
 
 async fn lock_named(key: String) -> OwnedMutexGuard<()> {
     let map = FILE_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
     let lock = {
         let mut guard = map.lock().await;
+        if guard.len() > 128 {
+            guard.retain(|_, item| Arc::strong_count(item) > 1);
+        }
         guard
             .entry(key)
             .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -31,9 +42,31 @@ async fn lock_named(key: String) -> OwnedMutexGuard<()> {
     lock.lock_owned().await
 }
 
-/// Захватывает замок файла. Держите его на всё время read-modify-write.
-pub async fn lock_file(path: &Path) -> OwnedMutexGuard<()> {
-    lock_named(normalized(path)).await
+/// Захватывает внутрипроцессный и межпроцессный замок файла (на время read-modify-write).
+pub async fn lock_file(path: &Path) -> FileLockGuard {
+    let in_proc = lock_named(normalized(path)).await;
+    let lock_path = PathBuf::from(format!("{}.lck", path.display()));
+    let os_file = tokio::task::spawn_blocking(move || {
+        if let Some(parent) = lock_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()?;
+        let _ = file.lock();
+        Some(file)
+    })
+    .await
+    .ok()
+    .flatten();
+    FileLockGuard {
+        _in_proc: in_proc,
+        _os_file: os_file,
+    }
 }
 
 /// Замок для операции без одного файла: установка версии в общую папку,
@@ -49,8 +82,9 @@ fn backup_path(path: &Path) -> PathBuf {
 fn quarantine_path(path: &Path) -> PathBuf {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
@@ -59,7 +93,7 @@ fn quarantine_path(path: &Path) -> PathBuf {
         .extension()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "json".into());
-    path.with_file_name(format!("{stem}.corrupt-{stamp}.{ext}"))
+    path.with_file_name(format!("{stem}.corrupt-{stamp}-{seq}.{ext}"))
 }
 
 /// Читает файл, не заходя в замок. Вызывать только под `lock_file`.

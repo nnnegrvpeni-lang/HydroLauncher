@@ -23,6 +23,10 @@ pub struct ExportedInstanceArchive {
     pub size_bytes: u64,
 }
 
+fn default_auto_update_horizon() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct InstanceArchiveManifest {
@@ -32,6 +36,8 @@ struct InstanceArchiveManifest {
     engine: EngineKind,
     loader: ModLoaderKind,
     loader_version: Option<String>,
+    #[serde(default = "default_auto_update_horizon")]
+    auto_update_horizon: bool,
     memory_mb_override: Option<u64>,
     /// Игнорируется при импорте: путь привязан к чужой машине.
     #[allow(dead_code)]
@@ -198,7 +204,6 @@ pub async fn export_instance(
     target: &Path,
 ) -> AppResult<ExportedInstanceArchive> {
     let game_dir = paths.instance_game_dir(data_dir, &instance.id);
-    let files = collect_archive_files(&game_dir);
     let manifest = InstanceArchiveManifest {
         format: ARCHIVE_FORMAT,
         name: instance.name.clone(),
@@ -206,6 +211,7 @@ pub async fn export_instance(
         engine: instance.engine,
         loader: instance.loader,
         loader_version: instance.loader_version.clone(),
+        auto_update_horizon: instance.auto_update_horizon,
         memory_mb_override: instance.memory_mb_override,
         java_path_override: instance.java_path_override.clone(),
         jvm_args: instance.jvm_args.clone(),
@@ -219,6 +225,7 @@ pub async fn export_instance(
     let app_for_task = app.cloned();
     let instance_id = instance.id.clone();
     let written = tokio::task::spawn_blocking(move || {
+        let files = collect_archive_files(&game_dir);
         write_archive(
             &target_owned,
             &manifest_bytes,
@@ -252,6 +259,20 @@ pub async fn export_instance(
     if let Err(err) = written {
         let _ = tokio::fs::remove_file(target).await;
         return Err(err);
+    }
+
+    if let Some(app) = app {
+        let _ = app.emit(
+            "launch://progress",
+            LaunchProgressEvent {
+                instance_id: instance.id.clone(),
+                stage: "done".to_string(),
+                message: "Экспорт завершён".to_string(),
+                current: 1,
+                total: 1,
+                percent: 100.0,
+            },
+        );
     }
 
     let size_bytes = tokio::fs::metadata(target).await?.len();
@@ -331,11 +352,7 @@ fn extract_game_files(
     Ok(())
 }
 
-pub(crate) async fn unique_name(
-    paths: &AppPaths,
-    data_dir: &Path,
-    base: &str,
-) -> AppResult<String> {
+pub async fn unique_name(paths: &AppPaths, data_dir: &Path, base: &str) -> AppResult<String> {
     let existing: HashSet<String> = instance_service::load_instances(paths, data_dir)
         .await?
         .into_iter()
@@ -373,28 +390,37 @@ pub async fn import_instance(
     data_dir: &Path,
     source: &Path,
 ) -> AppResult<Instance> {
-    if !source.is_file() {
+    if !tokio::fs::try_exists(source).await.unwrap_or(false) {
         return Err(AppError::NotFound("Архив сборки не найден".into()));
     }
 
-    let file = std::fs::File::open(source)?;
-    let mut archive = zip::ZipArchive::new(file)
-        .map_err(|e| AppError::Validation(format!("Некорректный архив сборки: {e}")))?;
+    let source_owned = source.to_path_buf();
+    let (archive, manifest) = tokio::task::spawn_blocking(move || -> AppResult<_> {
+        if !source_owned.is_file() {
+            return Err(AppError::NotFound("Архив сборки не найден".into()));
+        }
+        let file = std::fs::File::open(&source_owned)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| AppError::Validation(format!("Некорректный архив сборки: {e}")))?;
 
-    let manifest: InstanceArchiveManifest = {
-        let mut entry = archive.by_name(MANIFEST_NAME).map_err(|_| {
-            AppError::Validation(
-                "В архиве нет hydro-instance.json — это не экспорт HydroLauncher".into(),
-            )
-        })?;
-        let bytes = crate::storage::archive::read_bounded(
-            &mut entry,
-            1024 * 1024,
-            "Манифест сборки слишком большой",
-        )?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| AppError::Validation(format!("Некорректный манифест сборки: {e}")))?
-    };
+        let manifest: InstanceArchiveManifest = {
+            let mut entry = archive.by_name(MANIFEST_NAME).map_err(|_| {
+                AppError::Validation(
+                    "В архиве нет hydro-instance.json — это не экспорт HydroLauncher".into(),
+                )
+            })?;
+            let bytes = crate::storage::archive::read_bounded(
+                &mut entry,
+                1024 * 1024,
+                "Манифест сборки слишком большой",
+            )?;
+            serde_json::from_slice(&bytes)
+                .map_err(|e| AppError::Validation(format!("Некорректный манифест сборки: {e}")))?
+        };
+        Ok((archive, manifest))
+    })
+    .await
+    .map_err(|e| AppError::Process(format!("Не удалось открыть архив сборки: {e}")))??;
 
     if manifest.format != ARCHIVE_FORMAT {
         return Err(AppError::Validation(
@@ -436,7 +462,7 @@ pub async fn import_instance(
             jvm_args: manifest.jvm_args,
             game_args: manifest.game_args,
             loader_version: manifest.loader_version,
-            auto_update_horizon: true,
+            auto_update_horizon: manifest.auto_update_horizon,
             icon: None,
             background: None,
         },
@@ -482,6 +508,20 @@ pub async fn import_instance(
     if let Err(err) = extracted {
         let _ = instance_service::delete_instance(paths, data_dir, &updated.id).await;
         return Err(err);
+    }
+
+    if let Some(app) = app {
+        let _ = app.emit(
+            "launch://progress",
+            LaunchProgressEvent {
+                instance_id: updated.id.clone(),
+                stage: "done".to_string(),
+                message: "Импорт завершён".to_string(),
+                current: 1,
+                total: 1,
+                percent: 100.0,
+            },
+        );
     }
 
     Ok(updated)
@@ -553,7 +593,7 @@ pub async fn import_instance_folder(
             jvm_args: manifest.jvm_args,
             game_args: manifest.game_args,
             loader_version: manifest.loader_version,
-            auto_update_horizon: true,
+            auto_update_horizon: manifest.auto_update_horizon,
             icon: None,
             background: None,
         },

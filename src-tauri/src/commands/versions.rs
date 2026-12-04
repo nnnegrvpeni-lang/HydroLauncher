@@ -1,4 +1,4 @@
-use crate::models::mojang::{VersionDetails, VersionManifest};
+use crate::models::mojang::VersionManifest;
 use crate::services::java_service::JavaService;
 use crate::services::jobs::{JobKind, JobRetry, JobSpec, JobsRegistry};
 use crate::services::launch_service;
@@ -22,18 +22,6 @@ pub async fn get_version_catalog(state: State<'_, AppState>) -> Result<VersionCa
     let service = MojangService::new();
     let manifest = service.fetch_manifest(&paths, &data_dir).await?;
     Ok(VersionCatalog { manifest })
-}
-
-#[tauri::command]
-pub async fn get_version_details(version_url: String) -> Result<VersionDetails, AppError> {
-    // URL версии приходит только из манифеста Mojang, полученного лаунчером.
-    if !version_url.starts_with(crate::config::endpoints::MOJANG_PISTON_PREFIX) {
-        return Err(AppError::Validation(
-            "Ссылка на версию должна указывать на манифест Mojang".into(),
-        ));
-    }
-    let service = MojangService::new();
-    Ok(service.fetch_version_details(&version_url).await?)
 }
 
 #[tauri::command]

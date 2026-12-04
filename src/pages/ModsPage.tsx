@@ -988,7 +988,13 @@ export function ModsPage({
                                 {ver.name}
                               </span>
                               <span className="font-mono text-[10.5px] text-faint">
-                                {ver.versionType}
+                                {ver.versionType === 'release'
+                                  ? t('стабильная')
+                                  : ver.versionType === 'beta'
+                                    ? t('бета')
+                                    : ver.versionType === 'alpha'
+                                      ? t('альфа')
+                                      : ver.versionType}
                               </span>
                             </div>
                             <p className="mt-0.5 font-mono text-[11px] text-muted">

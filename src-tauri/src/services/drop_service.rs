@@ -252,7 +252,11 @@ fn unique_file_name(parent: &Path, file_name: &str) -> String {
             return candidate;
         }
     }
-    file_name.to_string()
+    if ext.is_empty() {
+        format!("{stem} ({})", uuid::Uuid::new_v4())
+    } else {
+        format!("{stem} ({}).{ext}", uuid::Uuid::new_v4())
+    }
 }
 
 /// Префикс верхней папки в архиве мира: `MyWorld/level.dat` → `MyWorld`.
@@ -350,6 +354,14 @@ pub async fn import_world(
     tokio::fs::create_dir_all(&saves_dir).await?;
 
     if source.is_dir() {
+        if !tokio::fs::try_exists(source.join("level.dat"))
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AppError::Validation(
+                "В папке нет level.dat — это не мир".into(),
+            ));
+        }
         let default_name = file_name_of(source);
         let base = sanitize_name(
             name.as_deref().unwrap_or(default_name.as_str()),
@@ -357,13 +369,16 @@ pub async fn import_world(
         );
         let folder = unique_name(&saves_dir, &base);
         let dest = saves_dir.join(&folder);
-        instance_service::copy_dir_recursive(source, &dest).await?;
+        if let Err(err) = instance_service::copy_dir_recursive(source, &dest).await {
+            let _ = tokio::fs::remove_dir_all(&dest).await;
+            return Err(err);
+        }
         return Ok(folder);
     }
 
-    let source = source.to_path_buf();
-    let prefix = {
-        let names = zip_names(&source)?;
+    let source_zip = source.to_path_buf();
+    let prefix = tokio::task::spawn_blocking(move || -> AppResult<Option<String>> {
+        let names = zip_names(&source_zip)?;
         if world_root(&names).is_none()
             && !names
                 .iter()
@@ -373,8 +388,12 @@ pub async fn import_world(
                 "В архиве нет level.dat — это не мир".into(),
             ));
         }
-        world_root(&names)
-    };
+        Ok(world_root(&names))
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Не удалось проверить архив мира: {err}")))??;
+
+    let source = source.to_path_buf();
 
     let base_name = name.unwrap_or_else(|| {
         prefix
@@ -421,9 +440,21 @@ pub async fn import_resourcepack(
     tokio::fs::create_dir_all(&target_dir).await?;
 
     if source.is_dir() {
+        if !tokio::fs::try_exists(source.join("pack.mcmeta"))
+            .await
+            .unwrap_or(false)
+        {
+            return Err(AppError::Validation(
+                "В папке нет pack.mcmeta — это не ресурспак".into(),
+            ));
+        }
         let base = sanitize_name(&file_name_of(source), "Ресурспак");
         let folder = unique_name(&target_dir, &base);
-        instance_service::copy_dir_recursive(source, &target_dir.join(&folder)).await?;
+        let dest = target_dir.join(&folder);
+        if let Err(err) = instance_service::copy_dir_recursive(source, &dest).await {
+            let _ = tokio::fs::remove_dir_all(&dest).await;
+            return Err(err);
+        }
         return Ok(folder);
     }
 
@@ -499,9 +530,13 @@ fn prism_instance_name(source: &Path) -> Option<String> {
         .filter(|name| !name.trim().is_empty())
 }
 
-/// Импорт сборки Prism Launcher / MultiMC: версия и загрузчик берутся из
-/// `mmc-pack.json`, файлы игры — из папки `minecraft` (или `.minecraft`).
+/// Импорт сборки Prism Launcher / MultiMC: поддерживает как распакованную папку,
+/// так и `.zip`-архив (версия и загрузчик из `mmc-pack.json`, файлы из `minecraft/`).
 pub async fn import_prism(paths: &AppPaths, data_dir: &Path, source: &Path) -> AppResult<Instance> {
+    if source.is_file() {
+        return import_prism_zip(paths, data_dir, source).await;
+    }
+
     let pack_path = source.join("mmc-pack.json");
     let pack: PrismPack = serde_json::from_slice(&tokio::fs::read(&pack_path).await?)
         .map_err(|e| AppError::Validation(format!("Некорректный mmc-pack.json: {e}")))?;
@@ -544,12 +579,72 @@ pub async fn import_prism(paths: &AppPaths, data_dir: &Path, source: &Path) -> A
     Ok(created)
 }
 
-/// Импорт папки сборки: свой экспорт HydroLauncher или сборка Prism/MultiMC.
+async fn import_prism_zip(
+    paths: &AppPaths,
+    data_dir: &Path,
+    archive_path: &Path,
+) -> AppResult<Instance> {
+    let temp_dir = std::env::temp_dir().join(format!("hydro-prism-{}", uuid::Uuid::new_v4()));
+    let zip_path = archive_path.to_path_buf();
+    let extract_dir = temp_dir.clone();
+
+    let extract_res = tokio::task::spawn_blocking(move || -> AppResult<()> {
+        let file = std::fs::File::open(&zip_path)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| AppError::Validation(format!("Архив повреждён: {e}")))?;
+        extract_world(&mut archive, &extract_dir, None)
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Не удалось распаковать архив Prism: {err}")))?;
+
+    if let Err(err) = extract_res {
+        let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+        return Err(err);
+    }
+
+    // В некоторых архивах mmc-pack.json лежит во вложенной папке верхнего уровня.
+    let root = if temp_dir.join("mmc-pack.json").is_file() {
+        temp_dir.clone()
+    } else {
+        let mut found = None;
+        if let Ok(mut entries) = tokio::fs::read_dir(&temp_dir).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                if entry.path().join("mmc-pack.json").is_file() {
+                    found = Some(entry.path());
+                    break;
+                }
+            }
+        }
+        found.unwrap_or_else(|| temp_dir.clone())
+    };
+
+    let result = Box::pin(import_prism(paths, data_dir, &root)).await;
+    let _ = tokio::fs::remove_dir_all(&temp_dir).await;
+    result
+}
+
+/// Импорт папки или архива сборки: экспорт HydroLauncher или сборка Prism/MultiMC.
 pub async fn import_folder(
     paths: &AppPaths,
     data_dir: &Path,
     source: &Path,
 ) -> AppResult<Instance> {
+    if source.is_file() {
+        match classify(source).kind {
+            DropKind::Instance => {
+                return instance_archive_service::import_instance(None, paths, data_dir, source)
+                    .await;
+            }
+            DropKind::Prism => {
+                return import_prism(paths, data_dir, source).await;
+            }
+            _ => {
+                return Err(AppError::Validation(
+                    "Архив не похож на сборку HydroLauncher или Prism/MultiMC".into(),
+                ));
+            }
+        }
+    }
     if !source.is_dir() {
         return Err(AppError::NotFound("Папка сборки не найдена".into()));
     }

@@ -25,7 +25,7 @@ import { VoxelStageCanvas } from '../components/VoxelStageCanvas';
 import { Button } from '../components/ui/Button';
 import { useAccountsStore } from '../stores/accountsStore';
 import { useInstancesStore } from '../stores/instancesStore';
-import { useLaunchStore } from '../stores/launchStore';
+import { useLaunchStore, type StoredGameLog } from '../stores/launchStore';
 import { useNotifyStore } from '../stores/notifyStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useI18n } from '../i18n';
@@ -34,9 +34,9 @@ import { cn } from '../utils/cn';
 import { buildDockInstances, pickRecent } from '../utils/dock';
 import { formatMemory, formatPlayTime } from '../utils/format';
 import type { PageId } from '../components/TitleBar';
-import { api, type GameLog, type InstanceQuickPlay, type ServerStatus } from '../api';
+import { api, type InstanceQuickPlay, type ServerStatus } from '../api';
 
-const EMPTY_LOGS: GameLog[] = [];
+const EMPTY_LOGS: StoredGameLog[] = [];
 
 const LOADER_LABEL: Record<string, string> = {
   vanilla: 'Vanilla',
@@ -774,7 +774,7 @@ function FloatingConsole({
   onClear,
   onClose,
 }: {
-  logs: Array<{ line: string; stream: string; timestamp: string }>;
+  logs: StoredGameLog[];
   onClear: () => void;
   onClose: () => void;
 }) {
@@ -848,7 +848,7 @@ function FloatingConsole({
         ) : (
           logs.map((log, i) => (
             <p
-              key={`${log.timestamp}-${i}`}
+              key={log.seq ?? `${log.timestamp}-${i}`}
               className={cn(
                 'break-all whitespace-pre-wrap',
                 log.stream === 'stderr' ? 'text-danger/90' : 'text-muted',

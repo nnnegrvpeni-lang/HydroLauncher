@@ -15,9 +15,11 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Повторно опрашивать ту же Java на каждом запуске незачем.
 const PROBE_TTL: Duration = Duration::from_secs(10 * 60);
 
-fn probe_cache() -> &'static Mutex<HashMap<PathBuf, (Instant, Option<SystemTime>, JavaRuntime)>> {
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Option<SystemTime>, JavaRuntime)>>> =
-        OnceLock::new();
+type ProbeCacheEntry = (Instant, Option<SystemTime>, JavaRuntime);
+type ProbeCacheMap = Mutex<HashMap<PathBuf, ProbeCacheEntry>>;
+
+fn probe_cache() -> &'static ProbeCacheMap {
+    static CACHE: OnceLock<ProbeCacheMap> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
@@ -253,6 +255,12 @@ impl JavaService {
     #[allow(dead_code)]
     async fn resolve_archive_name(&self, _url: &str, major_version: u32) -> AppResult<String> {
         Ok(default_archive_name(major_version))
+    }
+}
+
+impl Default for JavaService {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

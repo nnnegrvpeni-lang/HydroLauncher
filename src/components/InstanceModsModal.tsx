@@ -28,7 +28,6 @@ import {
 } from 'lucide-react';
 import {
   api,
-  type GameLog,
   type InstalledModFile,
   type Instance,
   type InstanceScreenshot,
@@ -39,7 +38,7 @@ import {
 } from '../api';
 import { useAccountsStore } from '../stores/accountsStore';
 import { useInstancesStore } from '../stores/instancesStore';
-import { useLaunchStore } from '../stores/launchStore';
+import { useLaunchStore, type StoredGameLog } from '../stores/launchStore';
 import { useNotifyStore } from '../stores/notifyStore';
 import { useI18n } from '../i18n';
 import { isJobCanceled, localizeError } from '../i18n/errors';
@@ -52,7 +51,7 @@ import { Switch } from './ui/Switch';
 
 type ModalTab = 'mods' | 'shaders' | 'resourcepacks' | 'worlds' | 'screenshots' | 'logs';
 
-const EMPTY_LOGS: GameLog[] = [];
+const EMPTY_LOGS: StoredGameLog[] = [];
 
 interface InstanceModsModalProps {
   instance: Instance | null;
@@ -1000,7 +999,7 @@ export function InstanceModsModal({
               ) : instanceLogs.length > 0 ? (
                 instanceLogs.map((log, i) => (
                   <p
-                    key={`${log.timestamp}-${i}`}
+                    key={log.seq ?? `${log.timestamp}-${i}`}
                     className={cn(
                       'break-all whitespace-pre-wrap',
                       log.stream === 'stderr' ? 'text-danger/90' : 'text-muted',
@@ -1609,7 +1608,13 @@ export function InstanceModsModal({
             const title =
               mods.find((m) => m.fileName === upd.fileName)?.title ?? upd.fileName;
             const channelLabel =
-              upd.latestChannel === 'release' ? t('стабильная') : upd.latestChannel;
+              upd.latestChannel === 'release'
+                ? t('стабильная')
+                : upd.latestChannel === 'beta'
+                  ? t('бета')
+                  : upd.latestChannel === 'alpha'
+                    ? t('альфа')
+                    : upd.latestChannel;
             const published = upd.latestPublished
               ? new Date(upd.latestPublished).toLocaleDateString(
                   language === 'en' ? 'en-US' : 'ru-RU',

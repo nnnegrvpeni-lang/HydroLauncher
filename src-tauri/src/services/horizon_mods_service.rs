@@ -192,7 +192,7 @@ pub async fn search_mods(
         })
         .collect();
 
-    filtered.sort_by(|a, b| b.downloads.cmp(&a.downloads));
+    filtered.sort_by_key(|a| std::cmp::Reverse(a.downloads));
 
     let total_hits = filtered.len() as u64;
     let offset = req.offset.unwrap_or(0) as usize;
@@ -362,10 +362,9 @@ pub async fn install_mod(
     };
     {
         let _guard = crate::storage::json_store::lock_file(&meta_path).await;
-        let mut meta_list: Vec<ModMetaEntry> =
-            crate::storage::json_store::read_json_or_default(&meta_path)
-                .await
-                .unwrap_or_default();
+        let mut meta_list: Vec<ModMetaEntry> = crate::storage::json_store::read_locked(&meta_path)
+            .await
+            .unwrap_or_default();
         // Удаляем прежние версии того же проекта (включая `.disabled` и смену `kind`),
         // не трогая файлы из нецелевых каталогов с тем же именем.
         let search_dirs = [
@@ -399,7 +398,7 @@ pub async fn install_mod(
         }
         meta_list.retain(|m| m.project_id != project.id && m.file_name != safe_name);
         meta_list.push(entry.clone());
-        crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
+        crate::storage::json_store::write_locked(&meta_path, &meta_list).await?;
     }
 
     let kind = match project.kind.as_str() {

@@ -303,7 +303,14 @@ pub async fn list_installed_horizon_binaries(
     paths: &AppPaths,
     data_dir: &Path,
 ) -> AppResult<Vec<InstalledHorizonBinary>> {
-    migrate_legacy_layout(paths, data_dir);
+    let paths_owned = paths.clone();
+    let data_dir_owned = data_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        migrate_legacy_layout(&paths_owned, &data_dir_owned);
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка миграции Horizon: {err}")))?;
+
     let meta_dir = paths.horizon_meta_dir(data_dir);
     let mut entries = match tokio::fs::read_dir(&meta_dir).await {
         Ok(entries) => entries,
@@ -321,7 +328,15 @@ pub async fn list_installed_horizon_binaries(
                 Ok(meta) if !meta.tag_name.trim().is_empty() => meta,
                 _ => continue,
             };
-        if resolve_horizon_binaries(paths, data_dir, Some(&meta.tag_name)).is_none() {
+        let p_check = paths.clone();
+        let d_check = data_dir.to_path_buf();
+        let tag_check = meta.tag_name.clone();
+        let has_bins = tokio::task::spawn_blocking(move || {
+            resolve_horizon_binaries(&p_check, &d_check, Some(&tag_check)).is_some()
+        })
+        .await
+        .unwrap_or(false);
+        if !has_bins {
             continue;
         }
         installed.push(InstalledHorizonBinary {
@@ -754,6 +769,7 @@ pub async fn is_horizon_prepared(prepare_bin: &Path, prepared_dir: &Path) -> boo
     prepared_ready(prepare_bin, prepared_dir, &prepare_root).await
 }
 
+#[allow(clippy::too_many_arguments)]
 pub async fn ensure_horizon_prepared(
     app: &AppHandle,
     paths: &AppPaths,

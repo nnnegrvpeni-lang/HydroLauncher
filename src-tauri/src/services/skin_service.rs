@@ -81,6 +81,8 @@ struct RawSkin {
     url: String,
     #[serde(default)]
     variant: String,
+    #[serde(default)]
+    state: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -110,7 +112,7 @@ fn mojang_error(status: reqwest::StatusCode, action: &str) -> AppError {
     }
 }
 
-async fn fetch_profile(token: &str) -> AppResult<RawProfile> {
+async fn fetch_profile(token: &str) -> Result<RawProfile, (Option<reqwest::StatusCode>, AppError)> {
     let response = http()
         .get(MINECRAFT_PROFILE_URL)
         .header("Accept", "application/json")
@@ -118,24 +120,78 @@ async fn fetch_profile(token: &str) -> AppResult<RawProfile> {
         .bearer_auth(token)
         .send()
         .await
-        .map_err(|_| AppError::Custom("Не удалось получить профиль Minecraft.".into()))?;
+        .map_err(|_| {
+            (
+                None,
+                AppError::Custom("Не удалось получить профиль Minecraft.".into()),
+            )
+        })?;
 
     if !response.status().is_success() {
-        return Err(mojang_error(response.status(), "профиль"));
+        let status = response.status();
+        return Err((Some(status), mojang_error(status, "профиль")));
     }
 
-    response
-        .json::<RawProfile>()
+    response.json::<RawProfile>().await.map_err(|_| {
+        (
+            None,
+            AppError::Custom("Некорректный профиль Minecraft.".into()),
+        )
+    })
+}
+
+async fn send_with_refresh(
+    paths: &AppPaths,
+    data_dir: &Path,
+    account_id: &str,
+    build: impl Fn(&str) -> reqwest::RequestBuilder,
+    transport_err: &str,
+    action: &str,
+) -> AppResult<()> {
+    let mut credentials =
+        microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
+    let response = build(&credentials.access_token)
+        .send()
         .await
-        .map_err(|_| AppError::Custom("Некорректный профиль Minecraft.".into()))
+        .map_err(|_| AppError::Custom(transport_err.to_string()))?;
+
+    let response = if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        credentials =
+            microsoft_auth_service::refresh_launch_credentials(paths, data_dir, account_id).await?;
+        build(&credentials.access_token)
+            .send()
+            .await
+            .map_err(|_| AppError::Custom(transport_err.to_string()))?
+    } else {
+        response
+    };
+
+    if !response.status().is_success() {
+        return Err(mojang_error(response.status(), action));
+    }
+    Ok(())
 }
 
 async fn download_texture(url: &str) -> Option<String> {
-    let response = http().get(url).send().await.ok()?;
+    let parsed = reqwest::Url::parse(url).ok()?;
+    let host = parsed.host_str()?;
+    if parsed.scheme() != "https" || !host.eq_ignore_ascii_case("textures.minecraft.net") {
+        return None;
+    }
+    let response = http().get(parsed).send().await.ok()?;
     if !response.status().is_success() {
         return None;
     }
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_SKIN_BYTES as u64)
+    {
+        return None;
+    }
     let bytes = response.bytes().await.ok()?;
+    if bytes.is_empty() || bytes.len() > MAX_SKIN_BYTES {
+        return None;
+    }
     Some(format!(
         "data:image/png;base64,{}",
         STANDARD.encode(bytes.as_ref())
@@ -149,9 +205,24 @@ async fn profile_for(
 ) -> AppResult<SkinProfile> {
     let credentials =
         microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
-    let profile = fetch_profile(&credentials.access_token).await?;
+    let profile = match fetch_profile(&credentials.access_token).await {
+        Ok(profile) => profile,
+        Err((Some(reqwest::StatusCode::UNAUTHORIZED), _)) => {
+            let refreshed =
+                microsoft_auth_service::refresh_launch_credentials(paths, data_dir, account_id)
+                    .await?;
+            fetch_profile(&refreshed.access_token)
+                .await
+                .map_err(|(_, err)| err)?
+        }
+        Err((_, err)) => return Err(err),
+    };
 
-    let skin = profile.skins.first();
+    let skin = profile
+        .skins
+        .iter()
+        .find(|s| s.state.eq_ignore_ascii_case("ACTIVE"))
+        .or_else(|| profile.skins.first());
     let variant = skin
         .map(|skin| {
             if skin.variant.eq_ignore_ascii_case("slim") {
@@ -199,8 +270,13 @@ pub fn validate_skin_png(bytes: &[u8]) -> AppResult<()> {
             "Файл скина больше 2 МБ. Нужен обычный PNG 64×64.".into(),
         ));
     }
-    if bytes.len() < 24 || bytes[..8] != PNG_SIGNATURE {
-        return Err(AppError::Validation("Скин должен быть PNG-файлом.".into()));
+    if bytes.len() < 24
+        || bytes[..8] != PNG_SIGNATURE
+        || bytes[8..16] != [0, 0, 0, 13, b'I', b'H', b'D', b'R']
+    {
+        return Err(AppError::Validation(
+            "Скин должен быть корректным PNG-файлом.".into(),
+        ));
     }
 
     let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
@@ -230,6 +306,11 @@ pub async fn upload_skin(
 ) -> AppResult<SkinProfile> {
     let variant = SkinVariant::parse(variant)?;
     let metadata = tokio::fs::metadata(file_path).await?;
+    if !metadata.is_file() {
+        return Err(AppError::Validation(
+            "Выберите файл PNG, а не папку.".into(),
+        ));
+    }
     if metadata.len() as usize > MAX_SKIN_BYTES {
         return Err(AppError::Validation(
             "Файл скина больше 2 МБ. Нужен обычный PNG 64×64.".into(),
@@ -238,31 +319,31 @@ pub async fn upload_skin(
     let bytes = tokio::fs::read(file_path).await?;
     validate_skin_png(&bytes)?;
 
-    let credentials =
-        microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
-    let form = reqwest::multipart::Form::new()
-        .text("variant", variant.as_str())
-        .part(
-            "file",
-            reqwest::multipart::Part::bytes(bytes)
-                .file_name("skin.png")
-                .mime_str("image/png")
-                .map_err(|_| AppError::Custom("Не удалось подготовить файл скина.".into()))?,
-        );
-
-    let response = http()
-        .post(MINECRAFT_SKINS_URL)
-        .header("Accept", "application/json")
-        .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
-        .bearer_auth(&credentials.access_token)
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|_| AppError::Custom("Не удалось загрузить скин в Mojang.".into()))?;
-
-    if !response.status().is_success() {
-        return Err(mojang_error(response.status(), "скин"));
-    }
+    send_with_refresh(
+        paths,
+        data_dir,
+        account_id,
+        |token| {
+            let form = reqwest::multipart::Form::new()
+                .text("variant", variant.as_str())
+                .part(
+                    "file",
+                    reqwest::multipart::Part::bytes(bytes.clone())
+                        .file_name("skin.png")
+                        .mime_str("image/png")
+                        .expect("valid image/png mime"),
+                );
+            http()
+                .post(MINECRAFT_SKINS_URL)
+                .header("Accept", "application/json")
+                .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
+                .bearer_auth(token)
+                .multipart(form)
+        },
+        "Не удалось загрузить скин в Mojang.",
+        "скин",
+    )
+    .await?;
 
     profile_for(paths, data_dir, account_id).await
 }
@@ -272,20 +353,21 @@ pub async fn reset_skin(
     data_dir: &Path,
     account_id: &str,
 ) -> AppResult<SkinProfile> {
-    let credentials =
-        microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
-    let response = http()
-        .delete(MINECRAFT_SKINS_ACTIVE_URL)
-        .header("Accept", "application/json")
-        .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
-        .bearer_auth(&credentials.access_token)
-        .send()
-        .await
-        .map_err(|_| AppError::Custom("Не удалось сбросить скин.".into()))?;
-
-    if !response.status().is_success() {
-        return Err(mojang_error(response.status(), "сброс скина"));
-    }
+    send_with_refresh(
+        paths,
+        data_dir,
+        account_id,
+        |token| {
+            http()
+                .delete(MINECRAFT_SKINS_ACTIVE_URL)
+                .header("Accept", "application/json")
+                .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
+                .bearer_auth(token)
+        },
+        "Не удалось сбросить скин.",
+        "сброс скина",
+    )
+    .await?;
 
     profile_for(paths, data_dir, account_id).await
 }
@@ -296,22 +378,23 @@ pub async fn equip_cape(
     account_id: &str,
     cape_id: &str,
 ) -> AppResult<SkinProfile> {
-    let credentials =
-        microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
-    let response = http()
-        .put(MINECRAFT_CAPES_ACTIVE_URL)
-        .header("Content-Type", "application/json; charset=utf-8")
-        .header("Accept", "application/json")
-        .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
-        .bearer_auth(&credentials.access_token)
-        .json(&serde_json::json!({ "capeId": cape_id }))
-        .send()
-        .await
-        .map_err(|_| AppError::Custom("Не удалось надеть плащ.".into()))?;
-
-    if !response.status().is_success() {
-        return Err(mojang_error(response.status(), "плащ"));
-    }
+    send_with_refresh(
+        paths,
+        data_dir,
+        account_id,
+        |token| {
+            http()
+                .put(MINECRAFT_CAPES_ACTIVE_URL)
+                .header("Content-Type", "application/json; charset=utf-8")
+                .header("Accept", "application/json")
+                .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "capeId": cape_id }))
+        },
+        "Не удалось надеть плащ.",
+        "плащ",
+    )
+    .await?;
 
     profile_for(paths, data_dir, account_id).await
 }
@@ -321,20 +404,21 @@ pub async fn remove_cape(
     data_dir: &Path,
     account_id: &str,
 ) -> AppResult<SkinProfile> {
-    let credentials =
-        microsoft_auth_service::launch_credentials(paths, data_dir, account_id).await?;
-    let response = http()
-        .delete(MINECRAFT_CAPES_ACTIVE_URL)
-        .header("Accept", "application/json")
-        .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
-        .bearer_auth(&credentials.access_token)
-        .send()
-        .await
-        .map_err(|_| AppError::Custom("Не удалось снять плащ.".into()))?;
-
-    if !response.status().is_success() {
-        return Err(mojang_error(response.status(), "плащ"));
-    }
+    send_with_refresh(
+        paths,
+        data_dir,
+        account_id,
+        |token| {
+            http()
+                .delete(MINECRAFT_CAPES_ACTIVE_URL)
+                .header("Accept", "application/json")
+                .header("User-Agent", MINECRAFT_SERVICES_USER_AGENT)
+                .bearer_auth(token)
+        },
+        "Не удалось снять плащ.",
+        "плащ",
+    )
+    .await?;
 
     profile_for(paths, data_dir, account_id).await
 }

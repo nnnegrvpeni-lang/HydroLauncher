@@ -27,9 +27,9 @@ pub async fn save_settings_cmd(
 ) -> Result<AppSettings, AppError> {
     let paths = AppPaths::discover()?;
 
-    // Папку данных нельзя менять на ходу: запущенная игра или идущая
-    // установка пишут в старую.
-    if registry.has_active().await {
+    // Папку данных нельзя менять на ходу: запущенная игра или идущие загрузки
+    // продолжают писать в старую.
+    if registry.has_active().await || jobs.has_active().await {
         let current_dir = {
             let current = state.settings.lock().await;
             current.as_ref().map(|saved| saved.data_dir.clone())
@@ -44,7 +44,7 @@ pub async fn save_settings_cmd(
         };
         if settings.data_dir.trim() != current_dir.trim() {
             return Err(AppError::Validation(
-                "Дождитесь завершения запуска или остановите игру".into(),
+                "Дождитесь завершения запуска или активных загрузок".into(),
             ));
         }
     }
@@ -72,22 +72,33 @@ pub async fn get_system_info() -> Result<SystemInfo, AppError> {
 
 #[tauri::command]
 pub async fn pick_directory() -> Result<Option<String>, AppError> {
-    let file = rfd::FileDialog::new()
-        .set_title("Выберите папку для данных лаунчера")
-        .pick_folder();
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Выберите папку для данных лаунчера")
+            .pick_folder()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога выбора папки: {err}")))?;
     Ok(file.map(|p| p.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
 pub async fn validate_data_dir(path: String) -> Result<String, AppError> {
-    let p = PathBuf::from(&path);
-    if p.as_os_str().is_empty() {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
         return Err(AppError::Validation("Путь не может быть пустым".into()));
     }
+    let p = PathBuf::from(trimmed);
+    let existed = tokio::fs::try_exists(&p).await?;
     tokio::fs::create_dir_all(&p).await?;
-    let test_file = p.join(".hydro-write-test");
-    tokio::fs::write(&test_file, b"ok").await?;
-    tokio::fs::remove_file(&test_file).await?;
+    let test_file = p.join(format!(".hydro-write-test-{}", uuid::Uuid::new_v4()));
+    if let Err(err) = tokio::fs::write(&test_file, b"ok").await {
+        if !existed {
+            let _ = tokio::fs::remove_dir(&p).await;
+        }
+        return Err(err.into());
+    }
+    let _ = tokio::fs::remove_file(&test_file).await;
     Ok(p.to_string_lossy().into_owned())
 }
 

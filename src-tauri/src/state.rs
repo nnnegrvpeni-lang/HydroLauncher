@@ -37,3 +37,9 @@ impl AppState {
         self.close_on_launch.load(Ordering::Relaxed)
     }
 }
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

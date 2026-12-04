@@ -13,6 +13,7 @@ import type {
   Instance,
   JavaRuntime,
   OfflineAccount,
+  QuickPlayServer,
   SkinProfile,
   SkinVariant,
   SystemInfo,
@@ -23,6 +24,7 @@ const now = () => new Date().toISOString();
 
 /** `?theme=light` или `?theme=night` в dev-режиме — быстрая проверка тем. */
 function initialTheme(): AppSettings['theme'] {
+  if (typeof window === 'undefined') return 'dark';
   const param = new URLSearchParams(window.location.search).get('theme');
   if (param === 'light' || param === 'night') return param;
   return 'dark';
@@ -174,6 +176,12 @@ let accounts: AccountsStore = {
       createdAt: now(),
       lastUsedAt: null,
     },
+  ],
+};
+
+let mockQuickServers: Record<string, QuickPlayServer[]> = {
+  'inst-1': [
+    { id: 'srv-1', name: 'Локальный сервер', address: 'localhost:25565', favorite: true },
   ],
 };
 
@@ -495,11 +503,19 @@ export async function mockInvoke<T>(
       accounts.activeAccountId = String(args?.accountId);
       return structuredClone(accounts) as T;
     case 'rename_account': {
-      const account = accounts.accounts.find((a) => a.id === args?.accountId);
-      if (account) {
-        account.username = String(args?.username);
-        account.uuid = offlineUuid(account.username);
+      const nextName = String(args?.username ?? '').trim();
+      if (!/^[A-Za-z0-9_]{3,16}$/.test(nextName)) {
+        throw new Error('Ник должен быть от 3 до 16 символов: латиница, цифры или _');
       }
+      const account = accounts.accounts.find((a) => a.id === args?.accountId);
+      if (!account) {
+        throw new Error('Аккаунт не найден');
+      }
+      if (account.kind === 'microsoft') {
+        throw new Error('Ник официального аккаунта Microsoft меняется на minecraft.net');
+      }
+      account.username = nextName;
+      account.uuid = offlineUuid(account.username);
       return structuredClone(accounts) as T;
     }
     case 'delete_account': {
@@ -558,6 +574,7 @@ export async function mockInvoke<T>(
         minecraftVersion: string;
         engine: Instance['engine'];
         loader: Instance['loader'];
+        loaderVersion?: string | null;
         icon?: string | null;
         background?: string | null;
       };
@@ -567,7 +584,7 @@ export async function mockInvoke<T>(
         minecraftVersion: request.minecraftVersion,
         engine: request.engine,
         loader: request.loader,
-        loaderVersion: null,
+        loaderVersion: request.loaderVersion ?? null,
         autoUpdateHorizon: true,
         memoryMbOverride: null,
         javaPathOverride: null,
@@ -697,6 +714,7 @@ export async function mockInvoke<T>(
         hits: [
           {
             projectId: 'AANobbMI',
+            projectType: 'mod',
             slug: 'sodium',
             title: 'Sodium',
             description: 'Современный движок рендеринга для Minecraft с кратным ростом FPS.',
@@ -708,6 +726,7 @@ export async function mockInvoke<T>(
           },
           {
             projectId: 'P7dR8mSH',
+            projectType: 'mod',
             slug: 'fabric-api',
             title: 'Fabric API',
             description: 'Базовая библиотека хуков и API, необходимая большинству модов на Fabric.',
@@ -719,6 +738,7 @@ export async function mockInvoke<T>(
           },
           {
             projectId: 'YL57xq9U',
+            projectType: 'mod',
             slug: 'iris',
             title: 'Iris Shaders',
             description: 'Совместимый с Sodium загрузчик современных шейдер-паков.',
@@ -733,6 +753,7 @@ export async function mockInvoke<T>(
     case 'get_modrinth_project':
       return {
         id: String(args?.projectId ?? 'AANobbMI'),
+        projectType: 'mod',
         slug: 'sodium',
         title: 'Sodium',
         description: 'Современный движок рендеринга для Minecraft с кратным ростом FPS.',
@@ -762,6 +783,7 @@ export async function mockInvoke<T>(
     case 'install_modrinth_mod':
       return {
         fileName: `${String(args?.projectId ?? 'mod')}-1.0.0.jar`,
+        kind: 'mod',
         sizeBytes: 512400,
         projectId: String(args?.projectId ?? 'mod'),
         title: String(args?.projectId ?? 'Mod'),
@@ -841,12 +863,14 @@ export async function mockInvoke<T>(
     case 'install_horizon_mod':
       return {
         fileName: `${String(args?.projectId ?? 'mod')}-2.0.0.hnmod`,
+        kind: 'mod',
         sizeBytes: 12400,
         projectId: String(args?.projectId ?? 'zoom'),
         title: String(args?.projectId ?? 'Zoom'),
         iconUrl: null,
         versionId: String(args?.version ?? '2.0.0'),
         versionNumber: String(args?.version ?? '2.0.0'),
+        sha1: null,
       } as T;
 
     case 'list_installed_horizon_binaries':
@@ -859,8 +883,8 @@ export async function mockInvoke<T>(
       ] as T;
     case 'check_launcher_update':
       return {
-        currentVersion: '0.1.1',
-        latestVersion: '0.1.1',
+        currentVersion: '0.2.7',
+        latestVersion: '0.2.7',
         updateAvailable: false,
         releaseUrl: 'https://example.invalid/releases/latest',
         publishedAt: now(),
@@ -874,36 +898,44 @@ export async function mockInvoke<T>(
       } as T;
 
     // Быстрый запуск и скриншоты сборки
-    case 'get_instance_quick_play':
+    case 'get_instance_quick_play': {
+      const id = String(args?.instanceId ?? 'inst-1');
       return {
         worlds: [
           { folderName: 'Новый мир', modifiedMs: Date.now(), iconDataUrl: null },
           { folderName: 'Тестовый мир', modifiedMs: Date.now() - 86_400_000, iconDataUrl: null },
         ],
-        servers: [
-          { id: 'srv-1', name: 'Локальный сервер', address: 'localhost:25565', favorite: true },
-        ],
+        servers: structuredClone(mockQuickServers[id] ?? []),
       } as T;
-    case 'add_quick_server':
-      return [
-        {
-          id: `srv-${Date.now()}`,
-          name: String(args?.name ?? 'Сервер'),
-          address: String(args?.address ?? 'localhost:25565'),
-          favorite: false,
-        },
-      ] as T;
-    case 'remove_quick_server':
-      return [] as T;
-    case 'toggle_quick_server_favorite':
-      return [
-        {
-          id: String(args?.serverId ?? 'srv-1'),
-          name: 'Локальный сервер',
-          address: 'localhost:25565',
-          favorite: true,
-        },
-      ] as T;
+    }
+    case 'add_quick_server': {
+      const id = String(args?.instanceId ?? 'inst-1');
+      const address = String(args?.address ?? '').trim() || 'localhost:25565';
+      const name = String(args?.name ?? '').trim() || address;
+      const list = mockQuickServers[id] ?? [];
+      const next = [
+        { id: `srv-${Date.now()}`, name, address, favorite: false },
+        ...list,
+      ];
+      mockQuickServers[id] = next;
+      return structuredClone(next) as T;
+    }
+    case 'remove_quick_server': {
+      const id = String(args?.instanceId ?? 'inst-1');
+      const serverId = String(args?.serverId ?? '');
+      const next = (mockQuickServers[id] ?? []).filter((s) => s.id !== serverId);
+      mockQuickServers[id] = next;
+      return structuredClone(next) as T;
+    }
+    case 'toggle_quick_server_favorite': {
+      const id = String(args?.instanceId ?? 'inst-1');
+      const serverId = String(args?.serverId ?? '');
+      const next = (mockQuickServers[id] ?? []).map((s) =>
+        s.id === serverId ? { ...s, favorite: !s.favorite } : s,
+      );
+      mockQuickServers[id] = next;
+      return structuredClone(next) as T;
+    }
     case 'ping_server':
       return {
         online: true,
@@ -1029,15 +1061,23 @@ export async function mockInvoke<T>(
           localModified: false,
         },
       ] as T;
-    case 'toggle_installed_mod':
-      return String(args?.fileName ?? 'mod.jar') as T;
+    case 'toggle_installed_mod': {
+      const fileName = String(args?.fileName ?? 'mod.jar');
+      return (
+        fileName.endsWith('.disabled') ? fileName.slice(0, -'.disabled'.length) : `${fileName}.disabled`
+      ) as T;
+    }
 
     // Модпаки: в моке создаём локальную сборку без скачивания
     case 'install_modrinth_modpack':
     case 'import_mrpack_file': {
+      const customName =
+        typeof args?.customName === 'string' && args.customName.trim()
+          ? args.customName.trim()
+          : 'Модпак';
       const created: Instance = {
         id: `inst-${Date.now()}`,
-        name: String(args?.customName ?? 'Модпак'),
+        name: customName,
         minecraftVersion: '1.21.4',
         engine: 'java',
         loader: 'fabric',

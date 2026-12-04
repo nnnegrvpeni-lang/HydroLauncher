@@ -67,6 +67,12 @@ pub async fn install_modrinth_mod(
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    if instance.engine == EngineKind::Horizon {
+        return Err(AppError::Validation(
+            "Моды Modrinth не поддерживаются на движке Horizon — используйте каталог Horizon"
+                .into(),
+        ));
+    }
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(JobKind::ModInstall, format!("Мод для «{}»", instance.name))
@@ -152,6 +158,11 @@ pub async fn install_horizon_mod(
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    if instance.engine != EngineKind::Horizon {
+        return Err(AppError::Validation(
+            "Моды Horizon можно устанавливать только в сборки на движке Horizon".into(),
+        ));
+    }
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(
@@ -279,10 +290,14 @@ pub async fn import_mrpack_file(
 
 #[tauri::command]
 pub async fn pick_mrpack_file() -> Result<Option<String>, AppError> {
-    let file = rfd::FileDialog::new()
-        .set_title("Выберите файл сборки (.mrpack)")
-        .add_filter("Modrinth Modpack", &["mrpack", "zip"])
-        .pick_file();
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Выберите файл сборки (.mrpack)")
+            .add_filter("Modrinth Modpack", &["mrpack", "zip"])
+            .pick_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога выбора файла: {err}")))?;
     Ok(file.map(|p| p.to_string_lossy().into_owned()))
 }
 
@@ -306,17 +321,22 @@ pub async fn export_instance_mrpack(
     }
 
     let default_name = format!("{}.mrpack", safe_export_name(&instance.name));
-    let picked = rfd::FileDialog::new()
-        .set_title("Экспорт сборки в .mrpack")
-        .set_file_name(&default_name)
-        .add_filter("Modrinth Modpack", &["mrpack"])
-        .save_file();
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("Экспорт сборки в .mrpack")
+            .set_file_name(&default_name)
+            .add_filter("Modrinth Modpack", &["mrpack"])
+            .save_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога сохранения: {err}")))?;
     let Some(target) = picked else {
         return Ok(None);
     };
 
     let exported = shared::with_instance_reserved(&registry, &instance_id, async {
-        modrinth_service::export_instance_mrpack(&paths, &data_dir, &instance, &target).await
+        let fresh_instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+        modrinth_service::export_instance_mrpack(&paths, &data_dir, &fresh_instance, &target).await
     })
     .await?;
     Ok(Some(exported))
@@ -343,12 +363,16 @@ fn safe_export_name(name: &str) -> String {
 }
 
 #[tauri::command]
-pub fn pick_local_mod() -> Option<String> {
-    rfd::FileDialog::new()
-        .set_title("Выберите мод .jar")
-        .add_filter("Minecraft mod", &["jar"])
-        .pick_file()
-        .map(|path| path.to_string_lossy().into_owned())
+pub async fn pick_local_mod() -> Result<Option<String>, AppError> {
+    let file = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Выберите мод .jar")
+            .add_filter("Minecraft mod", &["jar"])
+            .pick_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога выбора мода: {err}")))?;
+    Ok(file.map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]
@@ -362,6 +386,11 @@ pub async fn install_local_mod(
 ) -> Result<InstalledModFile, AppError> {
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
     let instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
+    if instance.engine == EngineKind::Horizon {
+        return Err(AppError::Validation(
+            "Локальные .jar-моды нельзя устанавливать в сборки Horizon".into(),
+        ));
+    }
 
     let queue = jobs.inner().clone();
     let spec = JobSpec::new(JobKind::ModInstall, format!("Мод для «{}»", instance.name))

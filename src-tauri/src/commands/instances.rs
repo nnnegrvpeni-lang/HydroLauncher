@@ -1,4 +1,4 @@
-use crate::models::instance::{Instance, InstancesStore};
+use crate::models::instance::Instance;
 use crate::services::instance_service;
 use crate::state::AppState;
 use crate::storage::json_store;
@@ -59,12 +59,6 @@ pub async fn duplicate_instance(
         instance_service::duplicate_instance(&paths, &data_dir, &instance.id).await
     })
     .await
-}
-
-#[tauri::command]
-pub async fn instance_store(state: State<'_, AppState>) -> Result<InstancesStore, AppError> {
-    let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
-    crate::storage::json_store::read_json_or_default(&paths.instances_file(&data_dir)).await
 }
 
 #[tauri::command]
@@ -196,7 +190,7 @@ pub async fn get_instance_quick_play(
             }
         }
     }
-    worlds.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    worlds.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
     worlds.truncate(5);
 
     let servers_path = paths
@@ -231,7 +225,8 @@ pub async fn add_quick_server(
     let servers_path = paths
         .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
-    let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
+    let _guard = json_store::lock_file(&servers_path).await;
+    let mut servers: Vec<QuickPlayServer> = json_store::read_locked(&servers_path)
         .await
         .unwrap_or_default();
 
@@ -244,7 +239,7 @@ pub async fn add_quick_server(
             favorite: false,
         },
     );
-    json_store::write_json_atomic(&servers_path, &servers).await?;
+    json_store::write_locked(&servers_path, &servers).await?;
     Ok(servers)
 }
 
@@ -259,11 +254,12 @@ pub async fn remove_quick_server(
     let servers_path = paths
         .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
-    let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
+    let _guard = json_store::lock_file(&servers_path).await;
+    let mut servers: Vec<QuickPlayServer> = json_store::read_locked(&servers_path)
         .await
         .unwrap_or_default();
     servers.retain(|s| s.id != server_id);
-    json_store::write_json_atomic(&servers_path, &servers).await?;
+    json_store::write_locked(&servers_path, &servers).await?;
     Ok(servers)
 }
 
@@ -278,13 +274,14 @@ pub async fn toggle_quick_server_favorite(
     let servers_path = paths
         .instance_dir(&data_dir, &instance.id)
         .join("quick-servers.json");
-    let mut servers: Vec<QuickPlayServer> = json_store::read_json_or_default(&servers_path)
+    let _guard = json_store::lock_file(&servers_path).await;
+    let mut servers: Vec<QuickPlayServer> = json_store::read_locked(&servers_path)
         .await
         .unwrap_or_default();
     if let Some(server) = servers.iter_mut().find(|server| server.id == server_id) {
         server.favorite = !server.favorite;
+        json_store::write_locked(&servers_path, &servers).await?;
     }
-    json_store::write_json_atomic(&servers_path, &servers).await?;
     Ok(servers)
 }
 
@@ -355,7 +352,7 @@ pub async fn get_instance_screenshots(
         });
     }
 
-    list.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    list.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
     Ok(list)
 }
 
@@ -475,8 +472,9 @@ pub async fn list_instance_worlds(
     let cache_path = paths
         .instance_dir(&data_dir, &instance_id)
         .join("worlds-cache.json");
+    let _cache_guard = json_store::lock_file(&cache_path).await;
     let mut cache: std::collections::HashMap<String, WorldSizeCacheEntry> =
-        json_store::read_json_or_default(&cache_path)
+        json_store::read_locked(&cache_path)
             .await
             .unwrap_or_default();
     let mut cache_changed = false;
@@ -534,10 +532,10 @@ pub async fn list_instance_worlds(
         cache_changed = true;
     }
     if cache_changed {
-        let _ = json_store::write_json_atomic(&cache_path, &cache).await;
+        let _ = json_store::write_locked(&cache_path, &cache).await;
     }
 
-    worlds.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    worlds.sort_by_key(|a| std::cmp::Reverse(a.modified_ms));
     Ok(worlds)
 }
 
@@ -759,21 +757,26 @@ pub async fn export_instance_archive(
     shared::ensure_instance_idle(&registry, &instance.id).await?;
 
     let default_name = format!("{}.zip", safe_export_name(&instance.name));
-    let Some(target) = rfd::FileDialog::new()
-        .set_title("Экспорт сборки в zip")
-        .set_file_name(&default_name)
-        .add_filter("Zip archive", &["zip"])
-        .save_file()
-    else {
+    let picked = tokio::task::spawn_blocking(move || {
+        rfd::FileDialog::new()
+            .set_title("Экспорт сборки в zip")
+            .set_file_name(&default_name)
+            .add_filter("Zip archive", &["zip"])
+            .save_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога сохранения: {err}")))?;
+    let Some(target) = picked else {
         return Ok(None);
     };
 
     let exported = shared::with_instance_reserved(&registry, &instance_id, async {
+        let fresh_instance = shared::verify_instance(&paths, &data_dir, &instance_id).await?;
         crate::services::instance_archive_service::export_instance(
             Some(&app),
             &paths,
             &data_dir,
-            &instance,
+            &fresh_instance,
             &target,
         )
         .await
@@ -783,12 +786,16 @@ pub async fn export_instance_archive(
 }
 
 #[tauri::command]
-pub fn pick_instance_archive() -> Option<String> {
-    rfd::FileDialog::new()
-        .set_title("Выберите архив сборки HydroLauncher")
-        .add_filter("Zip archive", &["zip"])
-        .pick_file()
-        .map(|path| path.to_string_lossy().into_owned())
+pub async fn pick_instance_archive() -> Result<Option<String>, AppError> {
+    let picked = tokio::task::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Выберите архив сборки HydroLauncher")
+            .add_filter("Zip archive", &["zip"])
+            .pick_file()
+    })
+    .await
+    .map_err(|err| AppError::Process(format!("Ошибка диалога выбора файла: {err}")))?;
+    Ok(picked.map(|path| path.to_string_lossy().into_owned()))
 }
 
 #[tauri::command]

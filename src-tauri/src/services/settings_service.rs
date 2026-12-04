@@ -10,7 +10,11 @@ use std::path::PathBuf;
 use sysinfo::System;
 
 pub fn collect_system_info(paths: &AppPaths) -> SystemInfo {
-    let mut sys = System::new_all();
+    let mut sys = System::new_with_specifics(
+        sysinfo::RefreshKind::nothing()
+            .with_memory(sysinfo::MemoryRefreshKind::everything())
+            .with_cpu(sysinfo::CpuRefreshKind::nothing()),
+    );
     sys.refresh_memory();
 
     let total_memory_mb = sys.total_memory() / (1024 * 1024);
@@ -39,9 +43,12 @@ pub fn compute_recommended_memory_mb(total_memory_mb: u64) -> u64 {
 /// новых полей и после восстановления из резервной копии: пустые значения не
 /// должны доходить до команд.
 fn normalize_settings(mut settings: AppSettings, paths: &AppPaths) -> AppSettings {
-    if settings.data_dir.trim().is_empty() {
-        settings.data_dir = paths.default_data_dir().to_string_lossy().into_owned();
-    }
+    let trimmed_dir = settings.data_dir.trim();
+    settings.data_dir = if trimmed_dir.is_empty() {
+        paths.default_data_dir().to_string_lossy().into_owned()
+    } else {
+        trimmed_dir.to_string()
+    };
     if settings.default_memory_mb < MIN_MEMORY_MB {
         settings.default_memory_mb = RECOMMENDED_MIN_MEMORY_MB;
     }
@@ -87,16 +94,22 @@ pub async fn load_or_init_settings(paths: &AppPaths) -> AppResult<AppSettings> {
 pub async fn save_settings(paths: &AppPaths, mut settings: AppSettings) -> AppResult<AppSettings> {
     let sys_info = collect_system_info(paths);
 
-    if settings.data_dir.trim().is_empty() {
+    let trimmed_dir = settings.data_dir.trim();
+    if trimmed_dir.is_empty() {
         return Err(AppError::Validation(
             "Путь к папке данных не может быть пустым".into(),
         ));
     }
+    settings.data_dir = trimmed_dir.to_string();
 
     let data_path = PathBuf::from(&settings.data_dir);
     tokio::fs::create_dir_all(&data_path).await?;
 
-    let max_allowed = sys_info.total_memory_mb.max(MIN_MEMORY_MB);
+    let max_allowed = if sys_info.total_memory_mb > 0 {
+        sys_info.total_memory_mb.max(MIN_MEMORY_MB)
+    } else {
+        u64::MAX
+    };
     settings.default_memory_mb = settings.default_memory_mb.clamp(MIN_MEMORY_MB, max_allowed);
     settings.max_concurrent_downloads = settings.max_concurrent_downloads.clamp(1, 32);
     settings.backup_retention = settings.backup_retention.clamp(1, 50);

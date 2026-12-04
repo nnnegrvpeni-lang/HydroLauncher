@@ -331,7 +331,8 @@ async fn send_signed_request<T: DeserializeOwned>(
 ) -> AppResult<SignedResponse<T>> {
     let body = serde_json::to_vec(&raw_body)?;
     // Xbox Live ждёт время в формате FILETIME (100-нс интервалы с 1601 года).
-    let time = (current_date.timestamp() as u128 + 11_644_473_600) * 10_000_000;
+    let filetime_secs = (current_date.timestamp() as i128 + 11_644_473_600).max(0) as u128;
+    let time = filetime_secs * 10_000_000;
 
     let mut buffer = Vec::new();
     buffer.extend_from_slice(&1_u32.to_be_bytes());
@@ -912,52 +913,91 @@ pub async fn launch_credentials(
     data_dir: &Path,
     account_id: &str,
 ) -> AppResult<LaunchCredentials> {
+    launch_credentials_inner(paths, data_dir, account_id, false).await
+}
+
+/// Принудительно обновляет токен Microsoft/Minecraft (например, после ответа 401 от Mojang).
+pub async fn refresh_launch_credentials(
+    paths: &AppPaths,
+    data_dir: &Path,
+    account_id: &str,
+) -> AppResult<LaunchCredentials> {
+    launch_credentials_inner(paths, data_dir, account_id, true).await
+}
+
+async fn launch_credentials_inner(
+    paths: &AppPaths,
+    data_dir: &Path,
+    account_id: &str,
+    force_refresh: bool,
+) -> AppResult<LaunchCredentials> {
     let file = auth_file(paths, data_dir);
-    let _guard = lock_file(&file).await;
-    let mut store: AuthStore = read_locked(&file).await?;
+    let mut remove_orphan_account = false;
+    let result = {
+        let _guard = lock_file(&file).await;
+        let mut store: AuthStore = read_locked(&file).await?;
 
-    let expired = store
-        .accounts
-        .get(account_id)
-        .map(|credentials| {
-            credentials.expires_at <= Utc::now() + Duration::minutes(REFRESH_MARGIN_MINUTES)
-        })
-        .ok_or_else(|| AppError::Custom(SESSION_EXPIRED.into()))?;
+        let expired = match store.accounts.get(account_id) {
+            Some(credentials) => {
+                force_refresh
+                    || credentials.expires_at
+                        <= Utc::now() + Duration::minutes(REFRESH_MARGIN_MINUTES)
+            }
+            None => {
+                remove_orphan_account = true;
+                false
+            }
+        };
 
-    if expired {
-        let (rotated_dirty, outcome) = refresh_account(&mut store, account_id).await;
-        match outcome {
-            Ok(()) => save_auth_store(&file, &store).await?,
-            Err(err) => {
-                let message = err.to_string();
-                if message.contains("Сессия Microsoft истекла") {
-                    store.accounts.remove(account_id);
-                    save_auth_store(&file, &store).await?;
-                    return Err(err);
-                }
-                if rotated_dirty {
-                    let _ = save_auth_store(&file, &store).await;
-                }
-                // Сеть недоступна — пробуем запустить со старым токеном: иногда
-                // он ещё принимается, а разлогинивать из-за обрыва нельзя.
-                if !message.contains("Нет связи с Microsoft")
-                    && !message.contains("Ошибка запроса к Microsoft")
-                {
-                    return Err(err);
+        if remove_orphan_account {
+            Err(AppError::Custom(SESSION_EXPIRED.into()))
+        } else {
+            if expired {
+                let (rotated_dirty, outcome) = refresh_account(&mut store, account_id).await;
+                match outcome {
+                    Ok(()) => save_auth_store(&file, &store).await?,
+                    Err(err) => {
+                        let message = err.to_string();
+                        if message.contains("Сессия Microsoft истекла") {
+                            store.accounts.remove(account_id);
+                            save_auth_store(&file, &store).await?;
+                            remove_orphan_account = true;
+                        } else {
+                            if rotated_dirty {
+                                let _ = save_auth_store(&file, &store).await;
+                            }
+                            // Сеть недоступна — пробуем запустить со старым токеном: иногда
+                            // он ещё принимается, а разлогинивать из-за обрыва нельзя.
+                            if !message.contains("Нет связи с Microsoft")
+                                && !message.contains("Ошибка запроса к Microsoft")
+                            {
+                                return Err(err);
+                            }
+                        }
+                    }
                 }
             }
+
+            if remove_orphan_account {
+                Err(AppError::Custom(SESSION_EXPIRED.into()))
+            } else {
+                store
+                    .accounts
+                    .get(account_id)
+                    .map(|credentials| LaunchCredentials {
+                        access_token: credentials.access_token.clone(),
+                        xuid: credentials.xuid.clone(),
+                    })
+                    .ok_or_else(|| AppError::Custom(SESSION_EXPIRED.into()))
+            }
         }
+    };
+
+    if remove_orphan_account {
+        let _ = crate::services::account_service::delete_account(paths, data_dir, account_id).await;
     }
 
-    let credentials = store
-        .accounts
-        .get(account_id)
-        .ok_or_else(|| AppError::Custom(SESSION_EXPIRED.into()))?;
-
-    Ok(LaunchCredentials {
-        access_token: credentials.access_token.clone(),
-        xuid: credentials.xuid.clone(),
-    })
+    result
 }
 
 pub async fn remove_credentials(

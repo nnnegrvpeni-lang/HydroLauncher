@@ -199,7 +199,7 @@ pub async fn list_backups(
         }
     }
 
-    backups.sort_by(|a, b| b.created_ms.cmp(&a.created_ms));
+    backups.sort_by_key(|a| std::cmp::Reverse(a.created_ms));
     Ok(backups)
 }
 

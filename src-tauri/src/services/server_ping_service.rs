@@ -76,7 +76,7 @@ fn packet(id: i32, payload: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Разбирает `host`, `host:port` и `[::1]:port`.
+/// Разбирает `host`, `host:port`, `[::1]` и `[::1]:port`.
 fn parse_address(address: &str) -> AppResult<(String, u16)> {
     let trimmed = address.trim();
     if trimmed.is_empty() {
@@ -84,23 +84,52 @@ fn parse_address(address: &str) -> AppResult<(String, u16)> {
     }
 
     if let Some(rest) = trimmed.strip_prefix('[') {
-        if let Some(end) = rest.find(']') {
-            let host = &rest[..end];
-            let port = rest[end + 1..]
-                .strip_prefix(':')
-                .and_then(|port| port.parse::<u16>().ok())
-                .unwrap_or(25565);
-            return Ok((host.to_string(), port));
+        let Some(end) = rest.find(']') else {
+            return Err(AppError::Validation("Некорректный IPv6-адрес".into()));
+        };
+        let host = rest[..end].trim();
+        if host.is_empty() {
+            return Err(AppError::Validation("Введите адрес сервера".into()));
         }
+        let suffix = &rest[end + 1..];
+        if suffix.is_empty() {
+            return Ok((host.to_string(), 25565));
+        }
+        let Some(port_raw) = suffix.strip_prefix(':') else {
+            return Err(AppError::Validation("Некорректный порт сервера".into()));
+        };
+        let port = parse_valid_port(port_raw)?;
+        return Ok((host.to_string(), port));
     }
 
-    match trimmed.rsplit_once(':') {
-        Some((host, port)) if !host.is_empty() => match port.parse::<u16>() {
-            Ok(port) => Ok((host.to_string(), port)),
-            Err(_) => Ok((trimmed.to_string(), 25565)),
-        },
-        _ => Ok((trimmed.to_string(), 25565)),
+    // Необрамлённый IPv6 (больше одного двоеточия) считаем хостом с портом по умолчанию.
+    let colon_count = trimmed.bytes().filter(|&b| b == b':').count();
+    if colon_count > 1 {
+        return Ok((trimmed.to_string(), 25565));
     }
+
+    match trimmed.split_once(':') {
+        Some((host, port_raw)) => {
+            let host = host.trim();
+            if host.is_empty() {
+                return Err(AppError::Validation("Введите адрес сервера".into()));
+            }
+            let port = parse_valid_port(port_raw)?;
+            Ok((host.to_string(), port))
+        }
+        None => Ok((trimmed.to_string(), 25565)),
+    }
+}
+
+fn parse_valid_port(raw: &str) -> AppResult<u16> {
+    let port: u16 = raw
+        .trim()
+        .parse()
+        .map_err(|_| AppError::Validation(format!("Некорректный порт: {}", raw.trim())))?;
+    if port == 0 {
+        return Err(AppError::Validation("Порт сервера не может быть 0".into()));
+    }
+    Ok(port)
 }
 
 fn description_text(value: &Value) -> Option<String> {
@@ -119,6 +148,21 @@ fn description_text(value: &Value) -> Option<String> {
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_string();
+            if text.is_empty() {
+                if let Some(translate_key) = map.get("translate").and_then(Value::as_str) {
+                    if let Some(with_items) = map.get("with").and_then(Value::as_array) {
+                        let args: Vec<String> =
+                            with_items.iter().filter_map(description_text).collect();
+                        text = if args.is_empty() {
+                            translate_key.to_string()
+                        } else {
+                            args.join(" ")
+                        };
+                    } else {
+                        text = translate_key.to_string();
+                    }
+                }
+            }
             if let Some(extra) = map.get("extra").and_then(Value::as_array) {
                 for item in extra {
                     if let Some(part) = description_text(item) {
@@ -153,19 +197,24 @@ fn clean_motd(text: &str) -> Option<String> {
 
 pub async fn ping_server(address: &str) -> AppResult<ServerStatus> {
     let (host, port) = parse_address(address)?;
-    let started = Instant::now();
 
-    let Ok(Ok(mut addrs)) =
-        timeout(PING_TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await
+    let Ok(Ok(addrs)) = timeout(PING_TIMEOUT, tokio::net::lookup_host((host.as_str(), port))).await
     else {
-        return Ok(offline(started.elapsed().as_millis() as u64));
+        return Ok(offline(0));
     };
-    let Some(addr) = addrs.next() else {
-        return Ok(offline(started.elapsed().as_millis() as u64));
+
+    let mut stream = None;
+    let connect_started = Instant::now();
+    for addr in addrs {
+        if let Ok(Ok(connected)) = timeout(PING_TIMEOUT, TcpStream::connect(addr)).await {
+            stream = Some(connected);
+            break;
+        }
+    }
+    let Some(mut stream) = stream else {
+        return Ok(offline(connect_started.elapsed().as_millis() as u64));
     };
-    let Ok(Ok(mut stream)) = timeout(PING_TIMEOUT, TcpStream::connect(addr)).await else {
-        return Ok(offline(started.elapsed().as_millis() as u64));
-    };
+    let ping_started = Instant::now();
 
     let mut handshake = Vec::new();
     write_varint(&mut handshake, PROTOCOL_VERSION);
@@ -205,13 +254,13 @@ pub async fn ping_server(address: &str) -> AppResult<ServerStatus> {
 
     let json = match timeout(PING_TIMEOUT, response).await {
         Ok(Ok(json)) => json,
-        _ => return Ok(offline(started.elapsed().as_millis() as u64)),
+        _ => return Ok(offline(ping_started.elapsed().as_millis() as u64)),
     };
 
     let Ok(value) = serde_json::from_str::<Value>(&json) else {
-        return Ok(offline(started.elapsed().as_millis() as u64));
+        return Ok(offline(ping_started.elapsed().as_millis() as u64));
     };
-    let latency_ms = started.elapsed().as_millis() as u64;
+    let latency_ms = ping_started.elapsed().as_millis() as u64;
     let players = value.get("players");
     let players_online = players
         .and_then(|players| players.get("online"))
@@ -262,6 +311,12 @@ mod tests {
             parse_address("[::1]:25565").unwrap(),
             ("::1".to_string(), 25565)
         );
+        assert_eq!(
+            parse_address("2001:db8::1").unwrap(),
+            ("2001:db8::1".to_string(), 25565)
+        );
+        assert!(parse_address("play.example.com:99999").is_err());
+        assert!(parse_address("play.example.com:0").is_err());
         assert!(parse_address("   ").is_err());
     }
 

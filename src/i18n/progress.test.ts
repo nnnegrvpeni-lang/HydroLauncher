@@ -36,6 +36,10 @@ describe('localizeProgressMessage', () => {
       'Exporting instance: mods/foo.jar',
     );
     expect(localizeProgressMessage('Импорт сборки…', 'en')).toBe('Importing instance…');
+    expect(localizeProgressMessage('Импорт мира в «Сборка»', 'en')).toBe(
+      'Importing мира into “Сборка”',
+    );
+    expect(localizeProgressMessage('Экспорт завершён', 'en')).toBe('Export finished');
   });
 
   it('keeps Russian and unknown messages untouched', () => {

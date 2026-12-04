@@ -1,25 +1,22 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum ThemeMode {
     System,
-    Dark,
     Night,
     Light,
-}
-
-impl Default for ThemeMode {
-    fn default() -> Self {
-        ThemeMode::Dark
-    }
+    #[default]
+    #[serde(other)]
+    Dark,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Language {
-    Ru,
     En,
+    #[serde(other)]
+    Ru,
 }
 
 fn default_language() -> Language {
@@ -32,18 +29,14 @@ fn default_backup_retention() -> usize {
 
 /// Канал обновлений контента. Определяет, какие версии модов считаются
 /// доступными: стабильный канал игнорирует бета- и альфа-сборки.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum ReleaseChannel {
-    Stable,
     Beta,
     Alpha,
-}
-
-impl Default for ReleaseChannel {
-    fn default() -> Self {
-        ReleaseChannel::Stable
-    }
+    #[default]
+    #[serde(other)]
+    Stable,
 }
 
 impl ReleaseChannel {

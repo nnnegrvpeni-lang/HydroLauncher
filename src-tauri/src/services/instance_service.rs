@@ -209,21 +209,26 @@ pub async fn duplicate_instance(
     let target_dir = paths.instance_dir(data_dir, &new_id);
 
     if tokio::fs::try_exists(&source_dir).await? {
-        copy_dir_recursive(&source_dir, &target_dir).await?;
+        if let Err(err) = copy_instance_files(&source_dir, &target_dir).await {
+            let _ = tokio::fs::remove_dir_all(&target_dir).await;
+            return Err(err);
+        }
     } else {
         tokio::fs::create_dir_all(paths.instance_game_dir(data_dir, &new_id)).await?;
     }
 
     let mut copy = source;
     copy.id = new_id;
-    copy.name = format!("{} (копия)", copy.name);
     copy.created_at = Utc::now().to_rfc3339();
     copy.last_played_at = None;
     copy.play_time_seconds = 0;
 
-    // Перечитываем список под замком: копирование файлов могло занять время.
+    // Перечитываем список под замком: копирование файлов могло занять время, и
+    // подбираем уникальное имя уже относительно актуального списка сборок.
     let _guard = lock_file(&file).await;
     let mut store: InstancesStore = read_locked(&file).await?;
+    let base_copy_name = format!("{} (копия)", copy.name);
+    copy.name = unique_instance_name(&store.instances, &base_copy_name);
     store.instances.push(copy.clone());
     if let Err(err) = write_locked(&file, &store).await {
         let _ = tokio::fs::remove_dir_all(&target_dir).await;
@@ -231,6 +236,55 @@ pub async fn duplicate_instance(
     }
 
     Ok(copy)
+}
+
+fn unique_instance_name(existing: &[Instance], base: &str) -> String {
+    if !existing.iter().any(|i| i.name == base) {
+        return base.to_string();
+    }
+    for index in 2..1000 {
+        let candidate = format!("{base} ({index})");
+        if !existing.iter().any(|i| i.name == candidate) {
+            return candidate;
+        }
+    }
+    format!("{base} ({})", Uuid::new_v4())
+}
+
+/// Копирует содержимое сборки для дубликата, пропуская временные логи и бэкапы.
+async fn copy_instance_files(source: &Path, target: &Path) -> AppResult<()> {
+    let mut stack = vec![(
+        source.to_path_buf(),
+        target.to_path_buf(),
+        Vec::<String>::new(),
+    )];
+    while let Some((from, to, rel)) = stack.pop() {
+        tokio::fs::create_dir_all(&to).await?;
+        let mut entries = tokio::fs::read_dir(&from).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let file_type = entry.file_type().await?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            if file_type.is_dir() {
+                let is_skipped = match rel.as_slice() {
+                    [] => matches!(name.as_str(), "logs" | "backups"),
+                    [first] if first == "game" => matches!(name.as_str(), "logs" | "crash-reports"),
+                    _ => false,
+                };
+                if is_skipped {
+                    continue;
+                }
+                let mut child_rel = rel.clone();
+                child_rel.push(name);
+                stack.push((entry.path(), to.join(entry.file_name()), child_rel));
+            } else {
+                tokio::fs::copy(entry.path(), to.join(entry.file_name())).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Рекурсивно копирует папку, пропуская символические ссылки.

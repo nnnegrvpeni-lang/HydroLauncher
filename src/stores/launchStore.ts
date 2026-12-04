@@ -9,9 +9,11 @@ import {
 import type { CrashInfo } from '../utils/crash';
 import { useEffectSync } from './useEffectSync';
 
+export type StoredGameLog = GameLog & { seq?: number };
+
 interface LaunchState {
   progress: LaunchProgress | null;
-  logsByInstance: Record<string, GameLog[]>;
+  logsByInstance: Record<string, StoredGameLog[]>;
   lastCrash: CrashInfo | null;
   setProgress: (p: LaunchProgress) => void;
   clearProgress: (instanceId: string) => void;
@@ -21,6 +23,7 @@ interface LaunchState {
 }
 
 const MAX_LOG_LINES = 500;
+let nextLogSeq = 1;
 
 export const useLaunchStore = create<LaunchState>((set) => ({
   progress: null,
@@ -46,7 +49,7 @@ export const useLaunchStore = create<LaunchState>((set) => ({
   appendLog: (log) =>
     set((state) => {
       const prev = state.logsByInstance[log.instanceId] ?? [];
-      const next = [...prev, log].slice(-MAX_LOG_LINES);
+      const next = [...prev, { ...log, seq: nextLogSeq++ }].slice(-MAX_LOG_LINES);
       return {
         logsByInstance: {
           ...state.logsByInstance,

@@ -31,11 +31,12 @@ pub async fn get_storage_report(state: State<'_, AppState>) -> Result<StorageRep
 pub async fn cleanup_storage(
     state: State<'_, AppState>,
     registry: State<'_, LaunchRegistry>,
+    jobs: State<'_, JobsRegistry>,
     kind: String,
 ) -> Result<u64, AppError> {
-    if registry.has_active().await {
+    if registry.has_active().await || jobs.has_active().await {
         return Err(AppError::Validation(
-            "Остановите игру перед очисткой хранилища".into(),
+            "Остановите игру и дождитесь завершения загрузок перед очисткой хранилища".into(),
         ));
     }
     let (paths, data_dir) = shared::resolve_data_dir(&state).await?;
@@ -45,9 +46,11 @@ pub async fn cleanup_storage(
 
 /// Определяет тип перетащенных объектов по содержимому, а не по расширению.
 #[tauri::command]
-pub fn inspect_drop_paths(paths: Vec<String>) -> Vec<DropItem> {
+pub async fn inspect_drop_paths(paths: Vec<String>) -> Result<Vec<DropItem>, AppError> {
     let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
-    drop_service::inspect(&paths)
+    tokio::task::spawn_blocking(move || drop_service::inspect(&paths))
+        .await
+        .map_err(|err| AppError::Process(format!("Ошибка проверки файлов: {err}")))
 }
 
 /// Импорт папки сборки: экспорт HydroLauncher или Prism/MultiMC.

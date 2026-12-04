@@ -50,6 +50,10 @@ const RULES: Array<{ pattern: RegExp; render: (match: RegExpMatchArray) => strin
     render: (m) => `Exporting instance: ${m[1]}`,
   },
   {
+    pattern: /^Импорт (.+) в «(.+)»$/,
+    render: (m) => `Importing ${m[1]} into “${m[2]}”`,
+  },
+  {
     pattern: /^Подготовка «(.+)»$/,
     render: (m) => `Preparing “${m[1]}”`,
   },

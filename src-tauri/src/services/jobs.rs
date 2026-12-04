@@ -18,9 +18,10 @@ const MAX_HISTORY: usize = 40;
 /// в сеть и диск, а параллельные записи в общие папки только мешают друг другу.
 const MAX_CONCURRENT_JOBS: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum JobStatus {
+    #[default]
     Queued,
     Running,
     Paused,
@@ -28,12 +29,6 @@ pub enum JobStatus {
     Succeeded,
     Failed,
     Canceled,
-}
-
-impl Default for JobStatus {
-    fn default() -> Self {
-        JobStatus::Queued
-    }
 }
 
 impl JobStatus {
@@ -45,20 +40,15 @@ impl JobStatus {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum JobKind {
+    #[default]
     Prepare,
     ModInstall,
     Modpack,
     /// Импорт мира, ресурспака или файла в существующую сборку.
     Import,
-}
-
-impl Default for JobKind {
-    fn default() -> Self {
-        JobKind::Prepare
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +326,15 @@ impl JobsRegistry {
             .rev()
             .filter_map(|id| state.records.get(id).cloned())
             .collect()
+    }
+
+    /// Есть ли в очереди выполняемые или поставленные на паузу задачи.
+    pub async fn has_active(&self) -> bool {
+        let state = self.lock();
+        state
+            .records
+            .values()
+            .any(|record| !record.status.is_terminal())
     }
 
     /// Ставит задачу в очередь и возвращает её идентификатор и управление.
@@ -656,6 +655,12 @@ impl JobsRegistry {
             write_snapshot(&path, &snapshot);
         }
         Ok(())
+    }
+}
+
+impl Default for JobsRegistry {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

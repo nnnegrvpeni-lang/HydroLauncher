@@ -99,6 +99,12 @@ impl MojangService {
     }
 }
 
+impl Default for MojangService {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub struct InstallContext {
     pub app: AppHandle,
     pub paths: AppPaths,
@@ -250,7 +256,7 @@ async fn download_assets(ctx: &InstallContext, details: &VersionDetails) -> AppR
 
     emit_progress(ctx, "assets", "Скачивание ассетов…", 0, total);
 
-    let outcomes: Vec<AppResult<()>> = stream::iter(index.objects.into_iter())
+    let outcomes: Vec<AppResult<()>> = stream::iter(index.objects)
         .map(|(_name, obj)| {
             let client = client.clone();
             let assets_dir = assets_dir.clone();
@@ -273,7 +279,7 @@ async fn download_assets(ctx: &InstallContext, details: &VersionDetails) -> AppR
                 download_file(&client, &url, &dest, Some(&obj.hash)).await?;
 
                 let current = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if current % 64 == 0 {
+                if current.is_multiple_of(64) {
                     let percent = if total == 0 {
                         0.0
                     } else {
@@ -368,7 +374,7 @@ async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> A
     let client = http_client();
     let concurrency = ctx.max_concurrent.max(1);
 
-    let outcomes: Vec<AppResult<()>> = stream::iter(items.into_iter())
+    let outcomes: Vec<AppResult<()>> = stream::iter(items)
         .map(|(maven_path, url, sha1)| {
             let client = client.clone();
             let libs_dir = libs_dir.clone();
@@ -379,7 +385,7 @@ async fn download_libraries(ctx: &InstallContext, details: &VersionDetails) -> A
                 let dest = libs_dir.join(&maven_path);
                 download_file(&client, &url, &dest, Some(&sha1)).await?;
                 let current = done.fetch_add(1, Ordering::Relaxed) + 1;
-                if current % 8 == 0 {
+                if current.is_multiple_of(8) {
                     let percent = if total == 0 {
                         0.0
                     } else {
@@ -611,6 +617,7 @@ fn normalize_arg_path(raw: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn compute_launch_args(
     details: &VersionDetails,
     assets_dir: &Path,

@@ -329,7 +329,7 @@ async fn install_fabric_or_quilt(
         if needs_download {
             downloaded_any = true;
             let base = lib.url.as_deref().unwrap_or(MAVEN_CENTRAL_URL);
-            let url = format!("{}{}", base.trim_end_matches('/'), format!("/{rel}"));
+            let url = format!("{}/{rel}", base.trim_end_matches('/'));
             emit_progress(
                 app,
                 &instance.id,

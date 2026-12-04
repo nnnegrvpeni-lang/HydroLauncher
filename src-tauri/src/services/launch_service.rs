@@ -156,6 +156,12 @@ impl LaunchRegistry {
     }
 }
 
+impl Default for LaunchRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 pub async fn prepare_instance(app: AppHandle, instance: Instance) -> AppResult<()> {
     let registry = app.state::<LaunchRegistry>();
 
@@ -685,6 +691,7 @@ async fn kill_game_process(child: &mut tokio::process::Child) {
     let _ = child.wait().await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_java_exec(
     app: &AppHandle,
     instance_id: &str,

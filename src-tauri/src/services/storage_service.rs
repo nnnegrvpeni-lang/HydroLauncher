@@ -118,7 +118,9 @@ fn instance_storage(instance_dir: &Path, id: &str, name: &str) -> InstanceStorag
             + dir_size(&game_dir.join("horizon-mods"))
             + dir_size(&game_dir.join("horizon-native-mods")),
         backups_bytes: dir_size(&instance_dir.join("backups")),
-        logs_bytes: dir_size(&game_dir.join("logs")) + dir_size(&game_dir.join("crash-reports")),
+        logs_bytes: dir_size(&instance_dir.join("logs"))
+            + dir_size(&game_dir.join("logs"))
+            + dir_size(&game_dir.join("crash-reports")),
     }
 }
 
@@ -141,7 +143,7 @@ pub async fn report(paths: &AppPaths, data_dir: &Path) -> AppResult<StorageRepor
                 )
             })
             .collect();
-        list.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+        list.sort_by_key(|a| std::cmp::Reverse(a.total_bytes));
 
         StorageReport {
             total_bytes,
@@ -153,11 +155,13 @@ pub async fn report(paths: &AppPaths, data_dir: &Path) -> AppResult<StorageRepor
     .map_err(|err| AppError::Process(format!("Не удалось посчитать размеры: {err}")))
 }
 
-fn clear_dir(path: &Path) -> u64 {
+fn clear_dir(path: &Path) -> AppResult<u64> {
+    if !path.exists() {
+        return Ok(0);
+    }
     let freed = dir_size(path);
-    let _ = std::fs::remove_dir_all(path);
-    let _ = std::fs::create_dir_all(path);
-    freed
+    std::fs::remove_dir_all(path)?;
+    Ok(freed)
 }
 
 /// Удаляет только кэш или логи. Миры, моды и настройки не затрагиваются.
@@ -166,15 +170,20 @@ pub async fn cleanup(paths: &AppPaths, data_dir: &Path, kind: CleanupKind) -> Ap
     let data_dir = data_dir.to_path_buf();
 
     tokio::task::spawn_blocking(move || match kind {
-        CleanupKind::Cache => Ok(clear_dir(&data_dir.join("cache"))),
+        CleanupKind::Cache => clear_dir(&data_dir.join("cache")),
         CleanupKind::Logs => {
             let instances = paths.instances_dir(&data_dir);
             let mut freed = 0;
             if let Ok(entries) = std::fs::read_dir(&instances) {
                 for entry in entries.flatten() {
-                    let game_dir = entry.path().join("game");
-                    freed += clear_dir(&game_dir.join("logs"));
-                    freed += clear_dir(&game_dir.join("crash-reports"));
+                    let inst_dir = entry.path();
+                    if !inst_dir.is_dir() {
+                        continue;
+                    }
+                    let game_dir = inst_dir.join("game");
+                    freed += clear_dir(&inst_dir.join("logs"))?;
+                    freed += clear_dir(&game_dir.join("logs"))?;
+                    freed += clear_dir(&game_dir.join("crash-reports"))?;
                 }
             }
             Ok(freed)

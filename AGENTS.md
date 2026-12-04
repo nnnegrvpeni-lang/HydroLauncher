@@ -2,7 +2,7 @@
 
 ## Стек и архитектура
 - **Desktop shell**: Tauri v2 (`src-tauri/`) + React 19 + TypeScript + Vite + Tailwind CSS v4 (`src/`).
-- **Аккаунты**: только офлайн (`OfflinePlayer:<name>` UUID v3).
+- **Аккаунты**: офлайн-профили (`OfflinePlayer:<name>` UUID v3) и официальная авторизация Microsoft (OAuth / Xbox Live / XSTS / скины и плащи Mojang); общая структура в Rust исторически называется `OfflineAccount`.
 - **Движки**: Java Edition (Vanilla, Fabric, Forge, NeoForge, Quilt) + нативный движок Horizon (Rust).
 
 ## Критические правила

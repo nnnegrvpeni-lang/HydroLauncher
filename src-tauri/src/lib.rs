@@ -195,7 +195,7 @@ pub fn run() {
                 {
                     // Игра запущена: не закрываемся молча, а спрашиваем.
                     api.prevent_close();
-                    request_quit(&app);
+                    request_quit(app);
                 }
             }
         })

@@ -493,9 +493,14 @@ async fn install_mod_inner(
         .ok_or_else(|| AppError::Validation("Некорректное имя файла".into()))?;
 
     let kind = match project_details.project_type.as_str() {
+        "mod" => "mod",
         "shader" => "shader",
         "resourcepack" => "resourcepack",
-        _ => "mod",
+        other => {
+            return Err(AppError::Validation(format!(
+                "Тип проекта Modrinth «{other}» нельзя установить через каталог модов"
+            )));
+        }
     }
     .to_string();
     let dest_dir = match kind.as_str() {
@@ -513,20 +518,13 @@ async fn install_mod_inner(
     downloader::download_file(&client, &file.url, &dest, sha1).await?;
     crate::services::jobs::progress(75.0, "Сохранение списка модов…");
 
-    // Название и иконку можно подтянуть мягко: сам проект уже есть в project_details.
-    let project_summary = get_project(&canonical_project_id).await.ok();
-
     let entry = ModMetaEntry {
         file_name: safe_name.to_string(),
         project_id: canonical_project_id.clone(),
-        title: project_summary
-            .as_ref()
-            .map(|p| p.title.clone())
-            .or_else(|| Some(project_details.title.clone()))
+        title: (!project_details.title.trim().is_empty())
+            .then(|| project_details.title.clone())
             .or_else(|| chosen.name.clone()),
-        icon_url: project_summary
-            .and_then(|p| p.icon_url)
-            .or(project_details.icon_url),
+        icon_url: project_details.icon_url.filter(|u| !u.is_empty()),
         version_id: chosen.id.clone(),
         version_number: chosen.version_number.clone(),
         sha1: sha1.map(str::to_string),
@@ -540,10 +538,9 @@ async fn install_mod_inner(
         .join("mods-meta.json");
     let meta_list = {
         let _guard = crate::storage::json_store::lock_file(&meta_path).await;
-        let mut meta_list: Vec<ModMetaEntry> =
-            crate::storage::json_store::read_json_or_default(&meta_path)
-                .await
-                .unwrap_or_default();
+        let mut meta_list: Vec<ModMetaEntry> = crate::storage::json_store::read_locked(&meta_path)
+            .await
+            .unwrap_or_default();
 
         remove_previous_mod_files(
             paths,
@@ -560,7 +557,7 @@ async fn install_mod_inner(
                 && m.file_name != safe_name
         });
         meta_list.push(entry.clone());
-        crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
+        crate::storage::json_store::write_locked(&meta_path, &meta_list).await?;
         meta_list
     };
 
@@ -811,15 +808,15 @@ pub async fn list_installed_mods(
                 if !updates_to_apply.is_empty() {
                     let _guard = crate::storage::json_store::lock_file(&meta_path).await;
                     let mut latest_meta: Vec<ModMetaEntry> =
-                        crate::storage::json_store::read_json_or_default(&meta_path)
+                        crate::storage::json_store::read_locked(&meta_path)
                             .await
                             .unwrap_or_default();
                     for entry in &updates_to_apply {
                         latest_meta.retain(|m| m.file_name != entry.file_name);
                         latest_meta.push(entry.clone());
                     }
-                    let _ = crate::storage::json_store::write_json_atomic(&meta_path, &latest_meta)
-                        .await;
+                    let _ =
+                        crate::storage::json_store::write_locked(&meta_path, &latest_meta).await;
                     meta_list = latest_meta;
                 }
             }
@@ -877,12 +874,11 @@ pub async fn remove_installed_mod(
         .join("mods-meta.json");
     if meta_path.exists() {
         let _guard = crate::storage::json_store::lock_file(&meta_path).await;
-        let mut meta_list: Vec<ModMetaEntry> =
-            crate::storage::json_store::read_json_or_default(&meta_path)
-                .await
-                .unwrap_or_default();
+        let mut meta_list: Vec<ModMetaEntry> = crate::storage::json_store::read_locked(&meta_path)
+            .await
+            .unwrap_or_default();
         meta_list.retain(|m| m.file_name != safe_file_name);
-        crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
+        crate::storage::json_store::write_locked(&meta_path, &meta_list).await?;
     }
 
     Ok(())
@@ -936,16 +932,15 @@ pub async fn toggle_installed_mod(
         .join("mods-meta.json");
     if meta_path.exists() {
         let _guard = crate::storage::json_store::lock_file(&meta_path).await;
-        let mut meta_list: Vec<ModMetaEntry> =
-            crate::storage::json_store::read_json_or_default(&meta_path)
-                .await
-                .unwrap_or_default();
+        let mut meta_list: Vec<ModMetaEntry> = crate::storage::json_store::read_locked(&meta_path)
+            .await
+            .unwrap_or_default();
         for m in &mut meta_list {
             if m.file_name == safe_file_name {
                 m.file_name = new_name.clone();
             }
         }
-        crate::storage::json_store::write_json_atomic(&meta_path, &meta_list).await?;
+        crate::storage::json_store::write_locked(&meta_path, &meta_list).await?;
     }
 
     Ok(new_name)
@@ -1006,51 +1001,68 @@ pub async fn check_mod_updates(
     let loader = loader_slug(instance.loader);
     let client = crate::services::downloader::build_client()?;
     let versions_json = serde_json::to_string(&[instance.minecraft_version.as_str()])?;
-    let mut updates = Vec::new();
+    let candidates: Vec<_> = installed
+        .into_iter()
+        .filter(|mod_item| {
+            !(mod_item.file_name.ends_with(".hmod")
+                || mod_item.file_name.ends_with(".hmod.disabled")
+                || mod_item.file_name.ends_with(".hnmod")
+                || mod_item.file_name.ends_with(".hnmod.disabled")
+                || mod_item.file_name.ends_with(".hshader")
+                || mod_item.file_name.ends_with(".hshader.disabled"))
+        })
+        .filter_map(|mod_item| {
+            let pid = mod_item.project_id.clone()?;
+            let cur_vid = mod_item.version_id.clone()?;
+            Some((mod_item, pid, cur_vid))
+        })
+        .collect();
 
-    for mod_item in installed {
-        if mod_item.file_name.ends_with(".hmod")
-            || mod_item.file_name.ends_with(".hmod.disabled")
-            || mod_item.file_name.ends_with(".hnmod")
-            || mod_item.file_name.ends_with(".hnmod.disabled")
-            || mod_item.file_name.ends_with(".hshader")
-            || mod_item.file_name.ends_with(".hshader.disabled")
-        {
-            continue;
-        }
-        let (Some(pid), Some(cur_vid)) = (mod_item.project_id, mod_item.version_id) else {
-            continue;
-        };
+    use futures_util::stream::{self, StreamExt};
+    let loader_param = loader.map(|l| serde_json::to_string(&[l]).unwrap_or_default());
+    let paths_owned = paths.clone();
+    let data_dir_owned = data_dir.to_path_buf();
+    let instance_id = instance.id.clone();
 
-        // Сравниваем файл с хэшем, записанным при установке: подменённый
-        // вручную мод нельзя молча перезаписывать.
-        let local_sha1 =
-            match find_installed_file(paths, data_dir, &instance.id, &mod_item.file_name) {
-                Some(path) => compute_sha1_hex(&path).await,
-                None => None,
-            };
-        let local_modified = match (mod_item.sha1.as_deref(), local_sha1.as_deref()) {
-            (Some(stored), Some(actual)) => !stored.eq_ignore_ascii_case(actual),
-            _ => false,
-        };
+    let results: Vec<Option<ModUpdateInfo>> = stream::iter(candidates)
+        .map(|(mod_item, pid, cur_vid)| {
+            let paths = paths_owned.clone();
+            let data_dir = data_dir_owned.clone();
+            let instance_id = instance_id.clone();
+            let client = client.clone();
+            let versions_json = versions_json.clone();
+            let loader_param = loader_param.clone();
+            async move {
+                // Сравниваем файл с хэшем, записанным при установке: подменённый
+                // вручную мод нельзя молча перезаписывать.
+                let local_sha1 =
+                    match find_installed_file(&paths, &data_dir, &instance_id, &mod_item.file_name)
+                    {
+                        Some(path) => compute_sha1_hex(&path).await,
+                        None => None,
+                    };
+                let local_modified = match (mod_item.sha1.as_deref(), local_sha1.as_deref()) {
+                    (Some(stored), Some(actual)) => !stored.eq_ignore_ascii_case(actual),
+                    _ => false,
+                };
 
-        let url = format!("{MODRINTH_API_BASE_URL}/project/{pid}/version");
-        let is_mod_kind = mod_item.kind == "mod";
-        let mut query: Vec<(&str, String)> = vec![("game_versions", versions_json.clone())];
-        if is_mod_kind {
-            if let Some(l) = loader {
-                query.push(("loaders", serde_json::to_string(&[l])?));
-            }
-        }
+                let url = format!("{MODRINTH_API_BASE_URL}/project/{pid}/version");
+                let is_mod_kind = mod_item.kind == "mod";
+                let mut query: Vec<(&str, String)> = vec![("game_versions", versions_json)];
+                if is_mod_kind {
+                    if let Some(l) = loader_param {
+                        query.push(("loaders", l));
+                    }
+                }
 
-        if let Ok(resp) = client
-            .get(&url)
-            .header("User-Agent", crate::services::downloader::USER_AGENT)
-            .query(&query)
-            .send()
-            .await
-        {
-            if let Ok(mut list) = resp.json::<Vec<ApiVersion>>().await {
+                let resp = client
+                    .get(&url)
+                    .header("User-Agent", crate::services::downloader::USER_AGENT)
+                    .query(&query)
+                    .send()
+                    .await
+                    .ok()?;
+                let mut list = resp.json::<Vec<ApiVersion>>().await.ok()?;
                 if list.is_empty() && !is_mod_kind {
                     if let Ok(fb) = client
                         .get(&url)
@@ -1066,43 +1078,41 @@ pub async fn check_mod_updates(
                 // Канал отсекает бета- и альфа-версии до выбора «последней».
                 let latest = list
                     .into_iter()
-                    .find(|v| channel.allows(v.version_type.as_deref().unwrap_or("release")));
-                if let Some(latest) = latest {
-                    if latest.id != cur_vid {
-                        let file = latest
-                            .files
-                            .iter()
-                            .find(|f| f.primary)
-                            .or_else(|| latest.files.first());
-                        let latest_sha1 = file.and_then(|f| f.hashes.get("sha1")).cloned();
-
-                        // Версию могли перезалить с тем же файлом: если SHA-1
-                        // совпадает, обновлять нечего.
-                        if latest_sha1.is_some() && latest_sha1 == local_sha1 {
-                            continue;
-                        }
-
-                        updates.push(ModUpdateInfo {
-                            file_name: mod_item.file_name,
-                            project_id: pid,
-                            current_version_id: cur_vid,
-                            current_version_number: mod_item
-                                .version_number
-                                .unwrap_or_else(|| "—".into()),
-                            latest_version_id: latest.id,
-                            latest_version_number: latest.version_number,
-                            latest_channel: latest.version_type.unwrap_or_else(|| "release".into()),
-                            latest_file_size: file.map(|f| f.size).unwrap_or(0),
-                            latest_published: latest.date_published,
-                            local_modified,
-                        });
-                    }
+                    .find(|v| channel.allows(v.version_type.as_deref().unwrap_or("release")))?;
+                if latest.id == cur_vid {
+                    return None;
                 }
-            }
-        }
-    }
+                let file = latest
+                    .files
+                    .iter()
+                    .find(|f| f.primary)
+                    .or_else(|| latest.files.first());
+                let latest_sha1 = file.and_then(|f| f.hashes.get("sha1")).cloned();
 
-    Ok(updates)
+                // Версию могли перезалить с тем же файлом: если SHA-1 совпадает, обновлять нечего.
+                if latest_sha1.is_some() && latest_sha1 == local_sha1 {
+                    return None;
+                }
+
+                Some(ModUpdateInfo {
+                    file_name: mod_item.file_name,
+                    project_id: pid,
+                    current_version_id: cur_vid,
+                    current_version_number: mod_item.version_number.unwrap_or_else(|| "—".into()),
+                    latest_version_id: latest.id,
+                    latest_version_number: latest.version_number,
+                    latest_channel: latest.version_type.unwrap_or_else(|| "release".into()),
+                    latest_file_size: file.map(|f| f.size).unwrap_or(0),
+                    latest_published: latest.date_published,
+                    local_modified,
+                })
+            }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+
+    Ok(results.into_iter().flatten().collect())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1625,63 +1635,6 @@ pub async fn install_local_mod(
         }))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::{extract_mrpack_overrides, safe_mrpack_relative_path};
-    use std::path::PathBuf;
-
-    #[test]
-    fn mrpack_paths_stay_inside_game_dir() {
-        assert_eq!(
-            safe_mrpack_relative_path("mods/example.jar"),
-            Some(PathBuf::from("mods").join("example.jar"))
-        );
-        assert_eq!(
-            safe_mrpack_relative_path("mods\\example.jar"),
-            Some(PathBuf::from("mods").join("example.jar"))
-        );
-        // В чужих модпаках встречаются абсолютные пути и переходы вверх.
-        assert!(safe_mrpack_relative_path("../outside.jar").is_none());
-        assert!(safe_mrpack_relative_path("mods/../../outside.jar").is_none());
-        assert!(safe_mrpack_relative_path("").is_none());
-        assert!(safe_mrpack_relative_path("/etc/passwd").is_none());
-        if cfg!(windows) {
-            assert!(safe_mrpack_relative_path("C:/Windows/System32/drivers").is_none());
-        }
-    }
-
-    #[test]
-    fn client_overrides_take_precedence_over_overrides_regardless_of_zip_order() {
-        use std::io::Write;
-        let mut raw = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut raw);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default();
-            // Специально кладём client-overrides раньше overrides в архиве.
-            zip.start_file("client-overrides/config/a.txt", opts)
-                .unwrap();
-            zip.write_all(b"client").unwrap();
-            zip.start_file("overrides/config/a.txt", opts).unwrap();
-            zip.write_all(b"base").unwrap();
-            zip.start_file("overrides/config/b.txt", opts).unwrap();
-            zip.write_all(b"only-base").unwrap();
-            zip.finish().unwrap();
-        }
-
-        let dir = std::env::temp_dir().join(format!("hydro-mrpack-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        extract_mrpack_overrides(&raw, &dir).unwrap();
-
-        assert_eq!(std::fs::read(dir.join("config/a.txt")).unwrap(), b"client");
-        assert_eq!(
-            std::fs::read(dir.join("config/b.txt")).unwrap(),
-            b"only-base"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
 fn extract_mrpack_overrides(bytes: &[u8], game_dir: &Path) -> AppResult<()> {
     // Защита от zip-бомбы: модпак не должен уметь заполнить диск.
     const MAX_OVERRIDE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
@@ -1738,4 +1691,61 @@ fn extract_mrpack_overrides(bytes: &[u8], game_dir: &Path) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_mrpack_overrides, safe_mrpack_relative_path};
+    use std::path::PathBuf;
+
+    #[test]
+    fn mrpack_paths_stay_inside_game_dir() {
+        assert_eq!(
+            safe_mrpack_relative_path("mods/example.jar"),
+            Some(PathBuf::from("mods").join("example.jar"))
+        );
+        assert_eq!(
+            safe_mrpack_relative_path("mods\\example.jar"),
+            Some(PathBuf::from("mods").join("example.jar"))
+        );
+        // В чужих модпаках встречаются абсолютные пути и переходы вверх.
+        assert!(safe_mrpack_relative_path("../outside.jar").is_none());
+        assert!(safe_mrpack_relative_path("mods/../../outside.jar").is_none());
+        assert!(safe_mrpack_relative_path("").is_none());
+        assert!(safe_mrpack_relative_path("/etc/passwd").is_none());
+        if cfg!(windows) {
+            assert!(safe_mrpack_relative_path("C:/Windows/System32/drivers").is_none());
+        }
+    }
+
+    #[test]
+    fn client_overrides_take_precedence_over_overrides_regardless_of_zip_order() {
+        use std::io::Write;
+        let mut raw = Vec::new();
+        {
+            let cursor = std::io::Cursor::new(&mut raw);
+            let mut zip = zip::ZipWriter::new(cursor);
+            let opts = zip::write::SimpleFileOptions::default();
+            // Специально кладём client-overrides раньше overrides в архиве.
+            zip.start_file("client-overrides/config/a.txt", opts)
+                .unwrap();
+            zip.write_all(b"client").unwrap();
+            zip.start_file("overrides/config/a.txt", opts).unwrap();
+            zip.write_all(b"base").unwrap();
+            zip.start_file("overrides/config/b.txt", opts).unwrap();
+            zip.write_all(b"only-base").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let dir = std::env::temp_dir().join(format!("hydro-mrpack-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        extract_mrpack_overrides(&raw, &dir).unwrap();
+
+        assert_eq!(std::fs::read(dir.join("config/a.txt")).unwrap(), b"client");
+        assert_eq!(
+            std::fs::read(dir.join("config/b.txt")).unwrap(),
+            b"only-base"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { mockInvoke } from './mock';
 import typesSource from '../api/types.ts?raw';
 import mockSource from '../api/mock.ts?raw';
 
@@ -32,5 +33,29 @@ describe('mock API contract', () => {
     for (const url of urls) {
       expect(new URL(url).hostname, url).toBe('example.invalid');
     }
+  });
+
+  it('implements consistent mock responses and validation', async () => {
+    const toggledOff = await mockInvoke<string>('toggle_installed_mod', {
+      fileName: 'sodium.jar',
+    });
+    expect(toggledOff).toBe('sodium.jar.disabled');
+    const toggledOn = await mockInvoke<string>('toggle_installed_mod', {
+      fileName: toggledOff,
+    });
+    expect(toggledOn).toBe('sodium.jar');
+
+    const upd = await mockInvoke<{ currentVersion: string }>('check_launcher_update');
+    expect(upd.currentVersion).toBe('0.2.7');
+
+    await expect(
+      mockInvoke('rename_account', { accountId: 'acc-1', username: 'ab' }),
+    ).rejects.toThrow();
+
+    const imported = await mockInvoke<{ name: string }>('import_mrpack_file', {
+      filePath: 'pack.mrpack',
+      customName: '   ',
+    });
+    expect(imported.name).toBe('Модпак');
   });
 });

@@ -25,15 +25,65 @@ pub struct LauncherUpdateInfo {
     pub published_at: Option<String>,
 }
 
-/// Разбирает `v0.1.2`, `0.1.2-beta.1` и подобные в числовую тройку.
-fn parse_version(raw: &str) -> Option<(u64, u64, u64)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedVersion {
+    core: (u64, u64, u64),
+    pre: Option<Vec<String>>,
+}
+
+impl Ord for ParsedVersion {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.core
+            .cmp(&other.core)
+            .then_with(|| match (&self.pre, &other.pre) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (Some(a), Some(b)) => compare_prerelease(a, b),
+            })
+    }
+}
+
+impl PartialOrd for ParsedVersion {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn compare_prerelease(a: &[String], b: &[String]) -> std::cmp::Ordering {
+    for (left, right) in a.iter().zip(b.iter()) {
+        let ord = match (left.parse::<u64>(), right.parse::<u64>()) {
+            (Ok(ln), Ok(rn)) => ln.cmp(&rn),
+            (Ok(_), Err(_)) => std::cmp::Ordering::Less,
+            (Err(_), Ok(_)) => std::cmp::Ordering::Greater,
+            (Err(_), Err(_)) => left.cmp(right),
+        };
+        if ord != std::cmp::Ordering::Equal {
+            return ord;
+        }
+    }
+    a.len().cmp(&b.len())
+}
+
+/// Разбирает `v0.1.2`, `0.1.2-beta.1` и подобные по SemVer (включая pre-release).
+fn parse_version(raw: &str) -> Option<ParsedVersion> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
-    let core = trimmed.split(['-', '+']).next()?;
+    let without_build = trimmed.split('+').next()?;
+    let (core, pre) = match without_build.split_once('-') {
+        Some((c, p)) if !p.trim().is_empty() => (
+            c,
+            Some(p.split('.').map(|s| s.trim().to_string()).collect()),
+        ),
+        _ => (without_build, None),
+    };
     let mut parts = core.split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next().unwrap_or("0").parse().ok()?;
     let patch = parts.next().unwrap_or("0").parse().ok()?;
-    Some((major, minor, patch))
+    Some(ParsedVersion {
+        core: (major, minor, patch),
+        pre,
+    })
 }
 
 pub async fn check_launcher_update() -> AppResult<LauncherUpdateInfo> {
@@ -68,10 +118,11 @@ mod tests {
     use super::parse_version;
 
     #[test]
-    fn parses_release_tags() {
-        assert_eq!(parse_version("v0.1.2"), Some((0, 1, 2)));
-        assert_eq!(parse_version("0.2"), Some((0, 2, 0)));
-        assert_eq!(parse_version("1.0.0-beta.3"), Some((1, 0, 0)));
-        assert_eq!(parse_version("nightly"), None);
+    fn parses_release_tags_and_compares_prereleases() {
+        assert_eq!(parse_version("v0.1.2").unwrap().core, (0, 1, 2));
+        assert_eq!(parse_version("0.2").unwrap().core, (0, 2, 0));
+        assert!(parse_version("0.2.7").unwrap() > parse_version("0.2.7-beta.1").unwrap());
+        assert!(parse_version("0.2.7-beta.2").unwrap() > parse_version("0.2.7-beta.1").unwrap());
+        assert!(parse_version("nightly").is_none());
     }
 }

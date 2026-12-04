@@ -12,7 +12,7 @@ use hydro_launcher_lib::services::{
 };
 use hydro_launcher_lib::storage::paths::AppPaths;
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
 hydro-cli — headless-режим HydroLauncher
@@ -67,6 +67,18 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
 
     let mut iter = args.into_iter();
     while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--data-dir=") {
+            data_dir = Some(PathBuf::from(value));
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--name=") {
+            name = Some(value.to_string());
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--instance=") {
+            instance = Some(value.to_string());
+            continue;
+        }
         match arg.as_str() {
             "--json" => json = true,
             "-h" | "--help" => {
@@ -94,7 +106,7 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
                         .ok_or_else(|| "--instance требует ID сборки".to_string())?,
                 );
             }
-            other if other.starts_with("--") => return Err(format!("Неизвестный флаг: {other}")),
+            other if other.starts_with('-') => return Err(format!("Неизвестный флаг: {other}")),
             other => positional.push(other.to_string()),
         }
     }
@@ -109,9 +121,22 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
 
     let rest = &positional[1..];
     let command = match command_name.as_str() {
-        "instances" | "list" => Command::Instances,
-        "storage" => Command::Storage,
+        "instances" | "list" => {
+            if !rest.is_empty() {
+                return Err(format!("Лишний аргумент для {command_name}: {}", rest[0]));
+            }
+            Command::Instances
+        }
+        "storage" => {
+            if !rest.is_empty() {
+                return Err(format!("Лишний аргумент для storage: {}", rest[0]));
+            }
+            Command::Storage
+        }
         "cleanup" => {
+            if rest.len() > 1 {
+                return Err(format!("Лишний аргумент для cleanup: {}", rest[1]));
+            }
             let kind = rest
                 .first()
                 .ok_or_else(|| "Укажите категорию очистки: cache или logs".to_string())?;
@@ -125,24 +150,34 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
             }
             Command::Inspect(rest.iter().map(PathBuf::from).collect())
         }
-        "import" => Command::Import {
-            path: PathBuf::from(
-                rest.first()
-                    .ok_or_else(|| "Укажите путь к импортируемому объекту".to_string())?,
-            ),
-            name,
-            instance,
-        },
-        "export" => Command::Export {
-            instance: rest
-                .first()
-                .ok_or_else(|| "Укажите ID или имя сборки".to_string())?
-                .clone(),
-            out: PathBuf::from(
-                rest.get(1)
-                    .ok_or_else(|| "Укажите путь к zip-архиву".to_string())?,
-            ),
-        },
+        "import" => {
+            if rest.len() > 1 {
+                return Err(format!("Лишний аргумент для import: {}", rest[1]));
+            }
+            Command::Import {
+                path: PathBuf::from(
+                    rest.first()
+                        .ok_or_else(|| "Укажите путь к импортируемому объекту".to_string())?,
+                ),
+                name,
+                instance,
+            }
+        }
+        "export" => {
+            if rest.len() > 2 {
+                return Err(format!("Лишний аргумент для export: {}", rest[2]));
+            }
+            Command::Export {
+                instance: rest
+                    .first()
+                    .ok_or_else(|| "Укажите ID или имя сборки".to_string())?
+                    .clone(),
+                out: PathBuf::from(
+                    rest.get(1)
+                        .ok_or_else(|| "Укажите путь к zip-архиву".to_string())?,
+                ),
+            }
+        }
         other => return Err(format!("Неизвестная команда: {other}")),
     };
 
@@ -189,14 +224,60 @@ fn print_json<T: Serialize>(value: &T) -> AppResult<()> {
 
 async fn find_instance(
     paths: &AppPaths,
-    data_dir: &PathBuf,
+    data_dir: &Path,
     target: &str,
 ) -> AppResult<hydro_launcher_lib::models::instance::Instance> {
-    instance_service::load_instances(paths, data_dir)
-        .await?
-        .into_iter()
-        .find(|item| item.id == target || item.name == target)
-        .ok_or_else(|| AppError::NotFound(format!("Сборка не найдена: {target}")))
+    let instances = instance_service::load_instances(paths, data_dir).await?;
+    select_instance(&instances, target)
+}
+
+fn select_instance(
+    instances: &[hydro_launcher_lib::models::instance::Instance],
+    target: &str,
+) -> AppResult<hydro_launcher_lib::models::instance::Instance> {
+    if let Some(by_id) = instances.iter().find(|item| item.id == target) {
+        return Ok(by_id.clone());
+    }
+    let matches: Vec<_> = instances
+        .iter()
+        .filter(|item| item.name == target)
+        .collect();
+    match matches.len() {
+        0 => Err(AppError::NotFound(format!("Сборка не найдена: {target}"))),
+        1 => Ok(matches[0].clone()),
+        _ => Err(AppError::Validation(format!(
+            "Найдено несколько сборок с названием «{target}» — укажите ID"
+        ))),
+    }
+}
+
+async fn apply_custom_instance_name(
+    paths: &AppPaths,
+    data_dir: &Path,
+    created: hydro_launcher_lib::models::instance::Instance,
+    custom_name: Option<&str>,
+) -> AppResult<hydro_launcher_lib::models::instance::Instance> {
+    let Some(clean) = custom_name.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(created);
+    };
+    let unique = instance_archive_service::unique_name(paths, data_dir, clean).await?;
+    instance_service::update_instance(
+        paths,
+        data_dir,
+        hydro_launcher_lib::models::instance::UpdateInstanceRequest {
+            id: created.id,
+            name: unique,
+            memory_mb_override: created.memory_mb_override,
+            java_path_override: created.java_path_override,
+            jvm_args: created.jvm_args,
+            game_args: created.game_args,
+            loader_version: created.loader_version,
+            auto_update_horizon: created.auto_update_horizon,
+            icon: None,
+            background: None,
+        },
+    )
+    .await
 }
 
 async fn run(parsed: Parsed) -> AppResult<()> {
@@ -297,21 +378,18 @@ async fn run(parsed: Parsed) -> AppResult<()> {
                         .await?
                 }
                 drop_service::DropKind::Instance => {
-                    if path.is_dir() {
+                    let created = if path.is_dir() {
                         instance_archive_service::import_instance_folder(&paths, &data_dir, &path)
                             .await?
                     } else {
                         instance_archive_service::import_instance(None, &paths, &data_dir, &path)
                             .await?
-                    }
+                    };
+                    apply_custom_instance_name(&paths, &data_dir, created, name.as_deref()).await?
                 }
                 drop_service::DropKind::Prism => {
-                    if !path.is_dir() {
-                        return Err(AppError::Validation(
-                            "Архив Prism нужно распаковать и импортировать как папку".into(),
-                        ));
-                    }
-                    drop_service::import_folder(&paths, &data_dir, &path).await?
+                    let created = drop_service::import_folder(&paths, &data_dir, &path).await?;
+                    apply_custom_instance_name(&paths, &data_dir, created, name.as_deref()).await?
                 }
                 drop_service::DropKind::World => {
                     let target = instance.ok_or_else(|| {
@@ -412,16 +490,28 @@ async fn run(parsed: Parsed) -> AppResult<()> {
 
 #[tokio::main]
 async fn main() {
-    let parsed = match parse_args(std::env::args().skip(1).collect()) {
+    let raw_args: Vec<String> = std::env::args().skip(1).collect();
+    let wants_json = raw_args.iter().any(|arg| arg == "--json");
+
+    let parsed = match parse_args(raw_args) {
         Ok(parsed) => parsed,
         Err(err) => {
-            eprintln!("Ошибка: {err}\n\n{USAGE}");
+            if wants_json {
+                eprintln!("{}", serde_json::json!({ "error": err }));
+            } else {
+                eprintln!("Ошибка: {err}\n\n{USAGE}");
+            }
             std::process::exit(2);
         }
     };
 
+    let json = parsed.json;
     if let Err(err) = run(parsed).await {
-        eprintln!("Ошибка: {err}");
+        if json {
+            eprintln!("{}", serde_json::json!({ "error": err.to_string() }));
+        } else {
+            eprintln!("Ошибка: {err}");
+        }
         std::process::exit(1);
     }
 }
@@ -474,6 +564,58 @@ mod tests {
     fn rejects_unknown_command_and_flags() {
         assert!(parse(&["launch"]).is_err());
         assert!(parse(&["--nope"]).is_err());
+        assert!(parse(&["-v"]).is_err());
         assert!(parse(&["export", "only-id"]).is_err());
+        assert!(parse(&["instances", "extra"]).is_err());
+        assert!(parse(&["storage", "extra"]).is_err());
+        assert!(parse(&["cleanup", "cache", "extra"]).is_err());
+    }
+
+    #[test]
+    fn parses_equals_flags_and_detects_ambiguous_instance_name() {
+        let parsed = parse(&[
+            "import",
+            "pack.zip",
+            "--name=My Pack",
+            "--data-dir=D:/data",
+            "--json",
+        ])
+        .unwrap();
+        assert!(parsed.json);
+        assert_eq!(parsed.data_dir, Some(PathBuf::from("D:/data")));
+        assert_eq!(
+            parsed.command,
+            Command::Import {
+                path: PathBuf::from("pack.zip"),
+                name: Some("My Pack".into()),
+                instance: None,
+            }
+        );
+
+        let base = hydro_launcher_lib::models::instance::Instance {
+            id: "1".into(),
+            name: "Same".into(),
+            minecraft_version: "1.21.1".into(),
+            engine: Default::default(),
+            loader: Default::default(),
+            loader_version: None,
+            auto_update_horizon: true,
+            memory_mb_override: None,
+            java_path_override: None,
+            jvm_args: vec![],
+            game_args: vec![],
+            icon: String::new(),
+            background: String::new(),
+            created_at: String::new(),
+            last_played_at: None,
+            play_time_seconds: 0,
+        };
+        let second = hydro_launcher_lib::models::instance::Instance {
+            id: "2".into(),
+            ..base.clone()
+        };
+        let list = vec![base, second];
+        assert!(select_instance(&list, "Same").is_err());
+        assert_eq!(select_instance(&list, "2").unwrap().id, "2");
     }
 }
