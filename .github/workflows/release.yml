@@ -69,6 +69,17 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Build universal hydro-cli binary on macOS
+        if: matrix.os == 'macos-latest'
+        run: |
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin hydro-cli --target aarch64-apple-darwin
+          cargo build --manifest-path src-tauri/Cargo.toml --release --bin hydro-cli --target x86_64-apple-darwin
+          mkdir -p src-tauri/target/universal-apple-darwin/release
+          lipo -create \
+            src-tauri/target/aarch64-apple-darwin/release/hydro-cli \
+            src-tauri/target/x86_64-apple-darwin/release/hydro-cli \
+            -output src-tauri/target/universal-apple-darwin/release/hydro-cli
+
       - name: Build and attach installers to release
         uses: tauri-apps/tauri-action@v0
         env:
