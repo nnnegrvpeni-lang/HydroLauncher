@@ -79,6 +79,7 @@ jobs:
             src-tauri/target/aarch64-apple-darwin/release/hydro-cli \
             src-tauri/target/x86_64-apple-darwin/release/hydro-cli \
             -output src-tauri/target/universal-apple-darwin/release/hydro-cli
+          codesign --force --sign - src-tauri/target/universal-apple-darwin/release/hydro-cli
 
       - name: Build and attach installers to release
         uses: tauri-apps/tauri-action@v0
